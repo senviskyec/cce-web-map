@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CCE Exposure Explorer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<div class="wrap">
+  <header>
+        <h1>CCE Exposure Explorer</h1>
+    <p class="lede">Proof of concept for putting maps on a website.</p>
+  </header>
+
+  <div class="controls">
+    <div class="ctl"><span>Exposure</span><div class="seg" id="vars" role="group" aria-label="Exposure"></div></div>
+    <div class="ctl"><span>Year</span>
+      <div class="year">
+        <input type="range" id="year" min="2000" max="2024" step="1" value="2024" aria-label="Year">
+        <span class="yr" id="yrlab">2024</span>
+        <button class="btn" id="allyrs" aria-pressed="false">25-yr average</button>
+        <button class="btn" id="play">Play</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="loading" id="loading">Loading county data…</p>
+
+  <div class="main">
+    <section class="panel">
+      <h2 id="mapTitle"></h2>
+      <p class="sub" id="mapSub"></p>
+      <div id="map"></div>
+      <div class="legend"><div class="ramp" id="ramp"></div><div class="na"><i></i>No data</div></div>
+    </section>
+    <aside class="panel county">
+      <div>
+        <div class="eyebrow" id="cfips"></div>
+        <p class="cname" id="cname"></p>
+      </div>
+      <dl class="facts">
+        <div><dt>Population</dt><dd id="fpop"></dd></div>
+        <div><dt>Homes with AC</dt><dd id="fac"></dd></div>
+        <div><dt>In poverty</dt><dd id="fpov"></dd></div>
+      </dl>
+      <div>
+        <h2 id="trendTitle"></h2>
+        <div class="key"><span><i></i>This county</span><span><i class="nat"></i>CONUS county average</span></div>
+        <div id="trend"></div>
+      </div>
+      <p class="hint">Click on any US region to visualize it above.</p>
+    </aside>
+  </div>
+
+  <div class="row2">
+    <section class="panel"><h2 id="natTitle"></h2><p class="sub" id="natSub"></p><div id="nat"></div></section>
+    <section class="panel"><h2 id="monTitle"></h2><p class="sub" id="monSub"></p><div id="mon"></div></section>
+  </div>
+
+   </div>
+<div id="tip" hidden></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/topojson/3.0.2/topojson.min.js"></script>
+<script src="data/counties.js"></script>
+<script src="data/cce_data.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
