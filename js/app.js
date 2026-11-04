@@ -51,7 +51,7 @@ function main(D, TOPO, CMP) {
   };
 
   // Shown under the map when a selection includes data still being checked.
-  const SMOKE_CAUTION = 'Smoke values are under review with the data team: about 40% of daily values are negative, so treat smoke patterns as provisional.';
+  const SMOKE_CAUTION = 'About 40% of daily Smoke values are negative. Currently treating smoke patterns as provisional until further review.';
 
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const YEARS = D.years;              // [2000, 2001, ..., 2024]
