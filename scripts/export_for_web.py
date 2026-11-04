@@ -15,8 +15,7 @@ Run it from a terminal (or VS Code / PyCharm "Run"):
 By default the files go into this repo's data/ folder (next to index.html).
 You can also edit INPUT_PATH below and just run `python scripts/export_for_web.py`.
 
-Needs:  pip install pandas numpy pyarrow
-(.rds input uses rds_reader.py, which sits next to this file.)
+If attempting to run yourself. Run this command in terminal: pip install pandas numpy pyarrow
 """
 
 import argparse
@@ -294,7 +293,7 @@ def main():
     write_js(os.path.join(args.out, "cce_compound.js"), "CCE_COMPOUND",
              build_compound(df, fips_list), "Phase 1 compound data")
 
-    print(f"Done in {time.time() - start:.0f} s")
+    print(f"Done in {time.time() - start:.0f} s") 
 
 
 if __name__ == "__main__":
