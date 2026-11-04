@@ -22,9 +22,8 @@ function main(D, TOPO, CMP) {
 
 
   // ---------------------------------------------------------------------------
-  // 2. LOOKUP TABLES AND STATE
+  // LOOKUP TABLES & STATE
   // ---------------------------------------------------------------------------
-
   // Button text for each exposure key.
   const BUTTON_LABELS = {
     heat: 'Heatwave', cold: 'Cold wave', tc: 'Tropical cyclone',
@@ -125,10 +124,9 @@ function main(D, TOPO, CMP) {
   // Each hazard has a bit: heat 1, cold 2, tc 4, drought 8, smoke 16.
   // For every county and year, CMP.county[row][year] is a flat list of
   // [mask, days, mask, days, ...]: how many days had exactly that combination
-  // of hazards. Example: [5, 3] means 3 days with heat (1) + tc (4) together.
-  // CMP.avail[row][year] has a bit set for each hazard that has data.
+  // of hazards. 
   //
-  // From those counts we can answer, for any selection of hazards:
+  // For any selection of hazards:
   //   same day  → days where ALL selected hazards happened together
   //   same year → whether EVERY selected hazard happened at least once
   // ---------------------------------------------------------------------------

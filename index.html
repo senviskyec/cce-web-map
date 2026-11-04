@@ -77,26 +77,7 @@
     <section class="panel"><h2 id="monTitle"></h2><p class="sub" id="monSub"></p><div id="mon"></div></section>
   </div>
 
-  <section class="panel how">
-    <div>
-      <h2>How this page is built</h2>
-      <ol class="steps">
-        <li><span><b>R summarizes.</b> data.table collapses county-days to county × year, year, and month tables. <span class="size">385 MB → 2.7 MB</span></span></li>
-        <li><span><b>R writes JSON.</b> jsonlite saves one small file the website loads.</span></li>
-        <li><span><b>JavaScript draws.</b> D3 joins values to Census county shapes by 5-digit FIPS and handles hover, click and the year slider.</span></li>
-      </ol>
-    </div>
-    <pre><span class="c"># the whole hand-off from R to the web, in essence</span>
-cy &lt;- CCE_merged[, .(
-  heat  = sum(historical_heatwave_95th_2day, na.rm = TRUE),
-  wbgt  = mean(wbgt_meanC, na.rm = TRUE),
-  smoke = mean(smoke_pm25, na.rm = TRUE)
-), by = .(fips, year = year(Date))]
-
-jsonlite::write_json(cy, "cce_county_year.json",
-                     digits = 3, na = "null")</pre>
-  </section>
-  <footer>Data: merged CCE county-day panel (WBGT/UTCI, tropical-cyclone proximity, smoke PM2.5, historical heat/cold percentiles, USDM drought, ACS 2024, LACE 2023 AC). Boundaries: us-atlas 3.0.1 (Census cartographic). Prototype for internal review.</footer>
+ 
 </div>
 <div id="tip" hidden></div>
 
