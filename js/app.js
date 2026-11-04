@@ -1,186 +1,783 @@
-// CCE Exposure Explorer
-// Loads two data files, then draws the map and charts with D3.
-// The data files are made in R (see export_for_web.R).
 
-// Both data files are loaded by <script> tags in index.html before this one,
-// so they work even when index.html is opened straight from disk.
-if (window.CCE_DATA && window.CCE_COUNTIES) {
-  document.getElementById('loading').hidden = true;
-  main(window.CCE_DATA, window.CCE_COUNTIES);
-} else {
-  document.getElementById('loading').textContent =
-    'Data files did not load. Check that data/cce_data.js and data/counties.js sit next to index.html.';
+// Embed mode: add ?embed to the URL to hide the page's own header and footer
+// (used when the page sits inside another site through an iframe).
+if (/[?&#]embed\b/.test(location.search + location.hash)) {
+  document.documentElement.classList.add('embed');
 }
 
-function main(D, TOPO) {
-  const RAMPS = {heat:d3.interpolateOranges, cold:d3.interpolateBlues, tc:d3.interpolatePurples,
-    drought:d3.interpolateYlOrBr, wbgt:d3.interpolateReds, utci:d3.interpolateOrRd, smoke:d3.interpolateGreys};
-  const NOTES = {
-    heat:'Days in a ≥2-day heatwave above the county’s historical 95th percentile.',
-    cold:'Days in a ≥2-day cold wave below the county’s historical 5th percentile.',
-    tc:'Days with a tropical-cyclone track within 250 km of the county.',
-    drought:'Days the county was flagged in severe drought (USDM D2 or worse).',
-    wbgt:'Daily mean wet-bulb globe temperature, averaged over the period.',
-    utci:'Daily mean Universal Thermal Climate Index, averaged over the period.',
-    smoke:'Daily wildfire-smoke PM2.5 concentration, averaged. Available 2006 onward.'
+if (window.CCE_DATA && window.CCE_COUNTIES) {
+  document.getElementById('loading').hidden = true;
+  main(window.CCE_DATA, window.CCE_COUNTIES, window.CCE_COMPOUND || null);
+} else {
+  document.getElementById('loading').textContent =
+    'Data files did not load. Check that the files in data/ sit next to index.html.';
+}
+
+
+function main(D, TOPO, CMP) {
+  // D    = single-exposure data made in R (county x year values per exposure)
+  // TOPO = the county shapes (TopoJSON)
+  // CMP  = compound data: for each county-year, how many days had each
+  //        combination of hazards (see the "COMPOUND DATA" section below)
+
+
+  // ---------------------------------------------------------------------------
+  // 2. LOOKUP TABLES AND STATE
+  // ---------------------------------------------------------------------------
+
+  // Button text for each exposure key.
+  const BUTTON_LABELS = {
+    heat: 'Heatwave', cold: 'Cold wave', tc: 'Tropical cyclone',
+    drought: 'Severe drought', wbgt: 'WBGT', utci: 'UTCI', smoke: 'Smoke PM2.5'
   };
-  const YEARS = D.years, NY = YEARS.length;
-  const idx = new Map(D.fips.map((f,i)=>[f,i]));
-  const state = {v:'heat', year:2024, all:false, sel:idx.get('48201') ?? 0};
-  const fmtInt = d3.format(','), tip = document.getElementById('tip');
-  const meta = k => D.vars.find(v=>v.key===k);
-  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 
-  function fmtVal(k, x){ if (x==null||isNaN(x)) return '—'; const m=meta(k);
-    if (m.kind==='days') return (Math.abs(x)<10 && x%1 ? x.toFixed(1) : fmtInt(Math.round(x)))+' days';
-    return x.toFixed(k==='smoke'?2:1)+' '+m.unit; }
-  function countyVal(k,i){ const row=D.county[k][i];
-    if (!state.all) return row[state.year-2000];
-    const v=row.filter(x=>x!=null); return v.length? d3.mean(v):null; }
+  // Color ramp for each exposure. Each is a function: 0 → lightest, 1 → darkest.
+  const RAMPS = {
+    heat: d3.interpolateOranges, cold: d3.interpolateBlues, tc: d3.interpolatePurples,
+    drought: d3.interpolateYlOrBr, wbgt: d3.interpolateReds, utci: d3.interpolateOrRd,
+    smoke: d3.interpolateGreys
+  };
+  const COMPOUND_RAMP = d3.interpolateRdPu;
 
-  /* ---- controls ---- */
-  const seg = d3.select('#vars');
-  seg.selectAll('button').data(D.vars).join('button')
-    .text(d=>({heat:'Heatwave',cold:'Cold wave',tc:'Tropical cyclone',drought:'Severe drought',wbgt:'WBGT',utci:'UTCI',smoke:'Smoke PM2.5'})[d.key])
-    .attr('aria-pressed',d=>d.key===state.v)
-    .on('click',(e,d)=>{state.v=d.key; seg.selectAll('button').attr('aria-pressed',x=>x.key===state.v); render();});
-  const yr = document.getElementById('year'), allb = document.getElementById('allyrs'), playb=document.getElementById('play');
-  yr.addEventListener('input',()=>{state.year=+yr.value; state.all=false; allb.setAttribute('aria-pressed','false'); render();});
-  allb.addEventListener('click',()=>{state.all=!state.all; allb.setAttribute('aria-pressed',String(state.all)); stop(); render();});
-  let timer=null;
-  function stop(){ if(timer){clearInterval(timer);timer=null;playb.textContent='Play';} }
-  playb.addEventListener('click',()=>{ if(timer) return stop();
-    state.all=false; allb.setAttribute('aria-pressed','false'); if(state.year>=2024) state.year=1999;
-    playb.textContent='Pause';
-    timer=setInterval(()=>{ state.year++; yr.value=state.year; render(); if(state.year>=2024) stop(); }, 650); });
+  // One-line explanation shown under the map title.
+  // Heat/cold definitions are from Caleb Blackburn (Oct 19, 2026).
+  const NOTES = {
+    heat: 'Days in a heatwave: daily mean temperature above the county’s 95th percentile for that time of year for 2+ consecutive days (1995–2024 baseline, 31-day window).',
+    cold: 'Days in a cold wave: daily mean temperature below the county’s 5th percentile for that time of year for 2+ consecutive days (1995–2024 baseline, 31-day window).',
+    tc: 'Days with a tropical-cyclone track within 250 km of the county. Counties with 0 days are shown in grey.',
+    drought: 'Days the county was flagged in severe drought (USDM D2 or worse).',
+    wbgt: 'Daily mean wet-bulb globe temperature, averaged over the period.',
+    utci: 'Daily mean Universal Thermal Climate Index, averaged over the period.',
+    smoke: 'Daily wildfire-smoke PM2.5 concentration, averaged. Available 2006 onward.'
+  };
 
-  /* ---- tooltip ---- */
-  function showTip(e, html){ tip.innerHTML=html; tip.hidden=false;
-    const r=tip.getBoundingClientRect(); let x=e.clientX+14, y=e.clientY+14;
-    if (x+r.width>innerWidth-8) x=e.clientX-r.width-14; if (y+r.height>innerHeight-8) y=e.clientY-r.height-14;
-    tip.style.left=x+'px'; tip.style.top=y+'px'; }
-  const hideTip=()=>{tip.hidden=true};
+  // Shown under the map when a selection includes data still being checked.
+  const SMOKE_CAUTION = 'Smoke values are under review with the data team: about 40% of daily values are negative, so treat smoke patterns as provisional.';
 
-  /* ---- map ---- */
-  const conus = g => !['02','15','72','60','66','69','78'].includes(g.id.slice(0,2));
-  const counties = topojson.feature(TOPO, {type:'GeometryCollection', geometries:TOPO.objects.counties.geometries.filter(conus)}).features;
-  const statesMesh = topojson.mesh(TOPO, {type:'GeometryCollection', geometries:TOPO.objects.states.geometries.filter(conus)}, (a,b)=>a!==b);
-  const box = d3.geoPath().bounds({type:'FeatureCollection',features:counties});
-  const pad=4, W=box[1][0]-box[0][0]+pad*2, H=box[1][1]-box[0][1]+pad*2;
-  const path = d3.geoPath();
-  const msvg = d3.select('#map').append('svg').attr('viewBox',[box[0][0]-pad,box[0][1]-pad,W,H]).attr('role','img');
-  const cpaths = msvg.append('g').selectAll('path').data(counties).join('path').attr('class','c').attr('d',path)
-    .on('mousemove',(e,f)=>{ const i=idx.get(f.id); if(i==null) return;
-      showTip(e, `<b>${D.name[i]??f.id}</b><br><span class="v">${fmtVal(state.v,countyVal(state.v,i))}</span> <span class="m">${state.all?'per-year avg':state.year}</span><br><span class="m">Pop ${D.pop[i]!=null?fmtInt(D.pop[i]):'—'} · AC ${D.ac[i]??'—'}%</span>`); })
-    .on('mouseleave',hideTip)
-    .on('click',(e,f)=>{ const i=idx.get(f.id); if(i!=null){state.sel=i; renderCounty(); drawSel();} });
-  msvg.append('path').attr('class','states').attr('d',path(statesMesh));
-  const selG = msvg.append('g');
-  function drawSel(){ const f=counties.find(c=>c.id===D.fips[state.sel]); selG.selectAll('path').data(f?[f]:[]).join('path').attr('class','sel').attr('d',path); }
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const YEARS = D.years;              // [2000, 2001, ..., 2024]
+  const FIRST_YEAR = YEARS[0];
 
-  function colorScale(vals){
-    const ramp = RAMPS[state.v];
-    const t = i => 0.12 + i*0.83;
-    const q = [1,2,3,4,5,6].map(p=>d3.quantileSorted(vals,p/7));
-    const th = [...new Set(q.map(x=>+x.toFixed(state.v==='smoke'?2:1)))].filter(x=>x>vals[0]);
-    const n = th.length+1;
-    const range = d3.range(n).map(i=>ramp(t(n===1?1:i/(n-1))));
-    return d3.scaleThreshold().domain(th).range(range);
-  }
-  function renderMap(){
-    const k=state.v, vals=[]; const cur=D.fips.map((f,i)=>{const v=countyVal(k,i); if(v!=null) vals.push(v); return v;});
-    vals.sort(d3.ascending);
-    const na = css('--na');
-    if (!vals.length){ cpaths.attr('fill',na); d3.select('#ramp').html(''); return; }
-    const sc=colorScale(vals);
-    cpaths.attr('fill',f=>{const i=idx.get(f.id); const v=i==null?null:cur[i]; return v==null?na:sc(v);});
-    const th=sc.domain(), dec = k==='smoke'?2:(meta(k).kind==='days'&&vals[vals.length-1]<20?1:0);
-    const f=x=>d3.format(','+'.'+dec+'f')(x);
-    const labels = sc.range().map((c,i)=> i===0 ? '< '+f(th[0]??vals[vals.length-1]) : i===th.length ? '≥ '+f(th[i-1]) : f(th[i-1])+'–'+f(th[i]));
-    d3.select('#ramp').selectAll('div').data(sc.range()).join('div').html((c,i)=>`<i style="background:${c}"></i>${labels[i]}`);
+  // FIPS code -> row number in the data arrays.
+  const rowOf = new Map(D.fips.map((fips, i) => [fips, i]));
+
+  // Everything the user can change lives here. render() reads only this.
+  const state = {
+    mode: 'single',                    // 'single' or 'compound'
+    exposure: 'heat',                  // single view: which exposure
+    hazards: new Set(['heat', 'tc']),  // compound view: which hazards are selected
+    overlap: 'sameYear',               // compound view: 'sameYear' or 'sameDay'
+    year: 2024,                        // slider position
+    allYears: false,                   // true when "25-yr average" is on
+    county: rowOf.get('48201') ?? 0    // selected county row (Harris County, TX)
+  };
+
+  const tip = document.getElementById('tip');
+  const formatThousands = d3.format(',');
+
+  // Small helpers
+  const varInfo = key => D.vars.find(v => v.key === key);        // {key, kind, label, unit}
+  const cssColor = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const isMissing = x => x == null || Number.isNaN(x);
+  const yearIndex = () => state.year - FIRST_YEAR;
+
+
+  // ---------------------------------------------------------------------------
+  // VALUE HELPERS (single view)
+  // ---------------------------------------------------------------------------
+
+  // Turn a number into display text, e.g. "12 days" or "16.4 °C".
+  function formatValue(key, x) {
+    if (isMissing(x)) return '—';
+    const info = varInfo(key);
+    if (info.kind === 'days') return formatDays(x);
+    const decimals = key === 'smoke' ? 2 : 1;
+    return x.toFixed(decimals) + ' ' + info.unit;
   }
 
-  /* ---- line/bar chart helpers ---- */
-  function frame(sel, w, h, m){ const root=d3.select(sel); root.selectAll('svg').remove();
-    return root.append('svg').attr('viewBox',[0,0,w,h]).attr('width','100%').style('display','block').append('g').attr('transform',`translate(${m.l},${m.t})`); }
+  function formatDays(x) {
+    if (isMissing(x)) return '—';
+    const text = (Math.abs(x) < 10 && x % 1 !== 0) ? x.toFixed(1) : formatThousands(Math.round(x));
+    return text + (text === '1' ? ' day' : ' days');
+  }
 
-  function lineChart(sel, series, {yLabel, w=520, h=230, fmt}){
-    const m={l:46,r:14,t:10,b:26}, iw=w-m.l-m.r, ih=h-m.t-m.b, g=frame(sel,w,h,m);
-    const all=series.flatMap(s=>s.values).filter(v=>v!=null);
-    const x=d3.scaleLinear().domain([2000,2024]).range([0,iw]);
-    const lo=d3.min(all), hi=d3.max(all);
-    const y=d3.scaleLinear().domain([Math.min(0,lo), hi>0?hi:1]).nice().range([ih,0]);
-    g.append('g').attr('class','grid').selectAll('line').data(y.ticks(4)).join('line').attr('x1',0).attr('x2',iw).attr('y1',y).attr('y2',y);
-    g.append('g').attr('class','axis').attr('transform',`translate(0,${ih})`).call(d3.axisBottom(x).tickValues([2000,2006,2012,2018,2024]).tickFormat(d3.format('d')).tickSizeOuter(0));
-    g.append('g').call(d3.axisLeft(y).ticks(4).tickSize(0).tickFormat(d3.format('~s'))).call(a=>a.select('.domain').remove()).selectAll('text').attr('x',-6);
-    const ln=d3.line().defined(d=>d!=null).x((d,i)=>x(YEARS[i])).y(d=>y(d));
-    series.forEach(s=>{
-      g.append('path').attr('d',ln(s.values)).attr('fill','none').attr('stroke',s.color).attr('stroke-width',2).attr('stroke-dasharray',s.dash||null).attr('stroke-linejoin','round');
-      const li=s.values.map((v,i)=>v!=null?i:-1).filter(i=>i>=0).pop();
-      if(li!=null && s.endDot) g.append('circle').attr('cx',x(YEARS[li])).attr('cy',y(s.values[li])).attr('r',4).attr('fill',s.color).attr('stroke',css('--surface')).attr('stroke-width',2);
+  // The value a county shows on the map for the current state:
+  // either one year, or the average over all years that have data.
+  function countyValue(key, row) {
+    const values = D.county[key][row];               // 25 numbers (or nulls)
+    if (!state.allYears) return values[yearIndex()];
+    const present = values.filter(x => x != null);
+    return present.length ? d3.mean(present) : null;
+  }
+
+  // Average across all counties for each year (dashed line on the county chart).
+  function averageByYear(matrix) {
+    return YEARS.map((_, y) => {
+      const values = matrix.map(row => row[y]).filter(x => x != null);
+      return values.length ? d3.mean(values) : null;
     });
-    // crosshair + tooltip
-    const cross=g.append('line').attr('y1',0).attr('y2',ih).attr('stroke',css('--ink-3')).attr('stroke-dasharray','2,3').style('opacity',0);
-    const dots=g.append('g');
-    g.append('rect').attr('width',iw).attr('height',ih).attr('fill','transparent')
-      .on('mousemove',e=>{ const [mx]=d3.pointer(e); const yv=Math.round(x.invert(mx)), i=yv-2000; if(i<0||i>=NY) return;
-        cross.attr('x1',x(yv)).attr('x2',x(yv)).style('opacity',1);
-        dots.selectAll('circle').data(series.filter(s=>s.values[i]!=null)).join('circle').attr('cx',x(yv)).attr('cy',s=>y(s.values[i])).attr('r',4).attr('fill',s=>s.color).attr('stroke',css('--surface')).attr('stroke-width',2);
-        showTip(e, `<b>${yv}</b>`+series.map(s=>`<br><span class="m">${s.name}</span> <span class="v">${fmt(s.values[i])}</span>`).join('')); })
-      .on('mouseleave',()=>{cross.style('opacity',0); dots.selectAll('*').remove(); hideTip();});
   }
 
-  function barChart(sel, values, {w=520,h=230,fmt,color}){
-    const m={l:46,r:10,t:10,b:26}, iw=w-m.l-m.r, ih=h-m.t-m.b, g=frame(sel,w,h,m);
-    const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    const x=d3.scaleBand().domain(months).range([0,iw]).paddingInner(.22).paddingOuter(.1);
-    const lo=Math.min(0,d3.min(values)), y=d3.scaleLinear().domain([lo,d3.max(values)||1]).nice().range([ih,0]);
-    g.append('g').attr('class','grid').selectAll('line').data(y.ticks(4)).join('line').attr('x1',0).attr('x2',iw).attr('y1',y).attr('y2',y);
-    g.append('g').attr('class','axis').attr('transform',`translate(0,${y(0)})`).call(d3.axisBottom(x).tickSizeOuter(0).tickSize(0)).selectAll('text').attr('dy','1.1em');
-    g.append('g').call(d3.axisLeft(y).ticks(4).tickSize(0).tickFormat(d3.format('~g'))).call(a=>a.select('.domain').remove()).selectAll('text').attr('x',-6);
-    const r=3;
-    g.append('g').selectAll('path').data(values).join('path').attr('fill',color)
-      .attr('d',(v,i)=>{ const x0=x(months[i]), bw=x.bandwidth(), y0=y(0), y1=y(v), top=Math.min(y0,y1), hh=Math.abs(y1-y0), rr=Math.min(r,hh);
-        return v>=0 ? `M${x0},${y0}V${top+rr}Q${x0},${top} ${x0+rr},${top}H${x0+bw-rr}Q${x0+bw},${top} ${x0+bw},${top+rr}V${y0}Z`
-                    : `M${x0},${y0}V${top+hh-rr}Q${x0},${top+hh} ${x0+rr},${top+hh}H${x0+bw-rr}Q${x0+bw},${top+hh} ${x0+bw},${top+hh-rr}V${y0}Z`; });
-    g.append('g').selectAll('rect').data(values).join('rect').attr('x',(v,i)=>x(months[i])-x.step()*x.paddingInner()/2).attr('width',x.step()).attr('y',0).attr('height',ih).attr('fill','transparent')
-      .on('mousemove',(e,v)=>{const i=values.indexOf(v); showTip(e,`<b>${months[i]}</b><br><span class="v">${fmt(v)}</span>`);}).on('mouseleave',hideTip);
+
+  // ---------------------------------------------------------------------------
+  // COMPOUND DATA
+  //
+  // Each hazard has a bit: heat 1, cold 2, tc 4, drought 8, smoke 16.
+  // For every county and year, CMP.county[row][year] is a flat list of
+  // [mask, days, mask, days, ...]: how many days had exactly that combination
+  // of hazards. Example: [5, 3] means 3 days with heat (1) + tc (4) together.
+  // CMP.avail[row][year] has a bit set for each hazard that has data.
+  //
+  // From those counts we can answer, for any selection of hazards:
+  //   same day  → days where ALL selected hazards happened together
+  //   same year → whether EVERY selected hazard happened at least once
+  // ---------------------------------------------------------------------------
+
+  const hazardBit = key => CMP.hazards.find(h => h.key === key).bit;
+  const hazardLabel = key => CMP.hazards.find(h => h.key === key).label;
+  const selectedKeys = () => CMP.hazards.map(h => h.key).filter(k => state.hazards.has(k));
+  const selectedBits = () => selectedKeys().reduce((bits, k) => bits | hazardBit(k), 0);
+
+  // Days in one county-year where every bit in `bits` is present.
+  function daysWithAll(row, y, bits) {
+    const list = CMP.county[row][y];
+    let total = 0;
+    for (let i = 0; i < list.length; i += 2) {
+      if ((list[i] & bits) === bits) total += list[i + 1];
+    }
+    return total;
   }
 
-  /* ---- panels ---- */
-  function natCountyMean(k){ return YEARS.map((_,j)=>{ const v=D.county[k].map(r=>r[j]).filter(x=>x!=null); return v.length?d3.mean(v):null; }); }
-  function renderCounty(){
-    const i=state.sel, k=state.v, m=meta(k);
-    document.getElementById('cname').textContent = D.name[i] ?? ('County '+D.fips[i]);
-    document.getElementById('cfips').textContent = 'FIPS '+D.fips[i];
-    document.getElementById('fpop').innerHTML = D.pop[i]!=null? d3.format('.3~s')(D.pop[i]).replace('G','B') : '—';
-    document.getElementById('fac').innerHTML = D.ac[i]!=null? D.ac[i]+'<small>%</small>' : '—';
-    document.getElementById('fpov').innerHTML = D.pov[i]!=null? D.pov[i]+'<small>%</small>' : '—';
-    document.getElementById('trendTitle').textContent = m.label + (m.kind==='days'?' per year':', annual mean');
-    lineChart('#trend',[
-      {name:'This county', values:D.county[k][i], color:css('--accent'), endDot:true},
-      {name:'CONUS avg', values:natCountyMean(k), color:css('--ink-3'), dash:'5,4'}],
-      {w:420,h:210,fmt:x=>fmtVal(k,x)});
+  const hasData = (row, y, bits) => (CMP.avail[row][y] & bits) === bits;
+
+  // For the current selection, build two county x year tables once:
+  //   sameDay[row][y]  = days with all selected hazards together (null = no data)
+  //   sameYear[row][y] = 1 if every selected hazard occurred that year, else 0
+  // They are cached and rebuilt only when the selection changes.
+  let cache = { bits: -1 };
+  function compoundTables() {
+    const bits = selectedBits();
+    if (cache.bits === bits) return cache;
+    const keys = selectedKeys();
+    const sameDay = [], sameYear = [];
+    for (let row = 0; row < D.fips.length; row++) {
+      const dayRow = [], yearRow = [];
+      for (let y = 0; y < YEARS.length; y++) {
+        if (!hasData(row, y, bits)) { dayRow.push(null); yearRow.push(null); continue; }
+        dayRow.push(daysWithAll(row, y, bits));
+        yearRow.push(keys.every(k => daysWithAll(row, y, hazardBit(k)) > 0) ? 1 : 0);
+      }
+      sameDay.push(dayRow);
+      sameYear.push(yearRow);
+    }
+    cache = { bits, sameDay, sameYear };
+    return cache;
   }
-  function renderNational(){
-    const k=state.v, m=meta(k), color=css('--accent');
-    const pct = m.kind==='days';
-    document.getElementById('natTitle').textContent = pct ? `${m.label}: share of all county-days, by year` : `${m.label}: CONUS mean, by year`;
-    document.getElementById('natSub').textContent = pct ? 'Percent of the ~1.1 million county-days in each year' : 'Mean of every county-day in the year';
-    const f = x => x==null?'—': pct ? x.toFixed(2)+'%' : x.toFixed(k==='smoke'?2:1)+' '+m.unit;
-    lineChart('#nat',[{name:pct?'Share of county-days':'CONUS mean', values:D.national[k], color, endDot:true}],{fmt:f});
-    document.getElementById('monTitle').textContent = `${m.label}: seasonality`;
-    document.getElementById('monSub').textContent = pct ? 'Percent of county-days in each calendar month, 2000–2024' : 'Mean by calendar month, 2000–2024';
-    barChart('#mon', D.monthly[k], {fmt:f, color});
+
+  // The table that drives the map for the current overlap rule.
+  const overlapTable = () => compoundTables()[state.overlap];
+
+  // Map value for one county in compound view.
+  //   single year: same-day → days; same-year → 1 or 0
+  //   25-yr view:  same-day → average days per year; same-year → number of years
+  function compoundValue(row) {
+    const series = overlapTable()[row];
+    if (!state.allYears) return series[yearIndex()];
+    const present = series.filter(x => x != null);
+    if (!present.length) return null;
+    return state.overlap === 'sameDay' ? d3.mean(present) : d3.sum(present);
   }
-  function render(){
-    const m=meta(state.v);
-    document.getElementById('yrlab').textContent = state.all ? '2000–24' : state.year;
-    document.getElementById('mapTitle').textContent = m.label + (state.all ? (m.kind==='days'?', average per year':', 25-year mean') : ', '+state.year);
-    document.getElementById('mapSub').textContent = NOTES[state.v];
-    renderMap(); renderCounty(); renderNational();
+
+  // Percent of county-days in each month with all selected hazards on the
+  // same day, using only county-days where every selected hazard has data.
+  function compoundMonthly(bits) {
+    const hit = new Array(12).fill(0), all = new Array(12).fill(0);
+    for (const [month, avail, mask, n] of CMP.monthly) {
+      if ((avail & bits) !== bits) continue;
+      all[month] += n;
+      if ((mask & bits) === bits) hit[month] += n;
+    }
+    return hit.map((h, m) => all[m] ? 100 * h / all[m] : null);
   }
-  render(); drawSel();
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',render);
-  new MutationObserver(render).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+
+  const selectionName = () => selectedKeys().map(hazardLabel).join(' + ');
+
+
+  // View toggle: Single exposure / Compound
+  const modeGroup = d3.select('#mode');
+  if (!CMP) modeGroup.select('[data-mode="compound"]').remove();
+  modeGroup.selectAll('button').on('click', function () {
+    state.mode = this.dataset.mode;
+    modeGroup.selectAll('button').attr('aria-pressed', function () { return this.dataset.mode === state.mode; });
+    document.getElementById('singleCtl').hidden = state.mode !== 'single';
+    document.getElementById('compoundCtl').hidden = state.mode !== 'compound';
+    document.getElementById('overlapCtl').hidden = state.mode !== 'compound';
+    render();
+  });
+
+  // Exposure buttons: one <button> per entry in D.vars (a D3 "data join").
+  const buttonGroup = d3.select('#vars');
+  buttonGroup.selectAll('button')
+    .data(D.vars)
+    .join('button')
+      .text(v => BUTTON_LABELS[v.key])
+      .attr('aria-pressed', v => v.key === state.exposure)
+      .on('click', (event, v) => {
+        state.exposure = v.key;
+        buttonGroup.selectAll('button').attr('aria-pressed', b => b.key === state.exposure);
+        render();
+      });
+
+  // Hazard chips (compound view): toggle on/off, at least one stays on.
+  if (CMP) {
+    const chipGroup = d3.select('#hazards');
+    chipGroup.selectAll('button')
+      .data(CMP.hazards)
+      .join('button')
+        .text(h => h.key === 'smoke' ? `${h.label} (≥${CMP.smokeThreshold} µg/m³)` : h.label)
+        .attr('aria-pressed', h => state.hazards.has(h.key))
+        .on('click', (event, h) => {
+          if (state.hazards.has(h.key)) {
+            if (state.hazards.size === 1) return;      // keep at least one selected
+            state.hazards.delete(h.key);
+          } else {
+            state.hazards.add(h.key);
+          }
+          chipGroup.selectAll('button').attr('aria-pressed', c => state.hazards.has(c.key));
+          render();
+        });
+
+    // Overlap toggle: Same year / Same day
+    const overlapGroup = d3.select('#overlap');
+    overlapGroup.selectAll('button').on('click', function () {
+      state.overlap = this.dataset.overlap;
+      overlapGroup.selectAll('button').attr('aria-pressed', function () { return this.dataset.overlap === state.overlap; });
+      render();
+    });
+  }
+
+  const slider = document.getElementById('year');
+  const averageButton = document.getElementById('allyrs');
+  const playButton = document.getElementById('play');
+
+  slider.addEventListener('input', () => {
+    state.year = Number(slider.value);
+    state.allYears = false;
+    averageButton.setAttribute('aria-pressed', 'false');
+    render();
+  });
+
+  averageButton.addEventListener('click', () => {
+    state.allYears = !state.allYears;
+    averageButton.setAttribute('aria-pressed', String(state.allYears));
+    stopPlaying();
+    render();
+  });
+
+  // Play: step the year forward every 650 ms until 2024.
+  let playTimer = null;
+
+  function stopPlaying() {
+    if (playTimer) {
+      clearInterval(playTimer);
+      playTimer = null;
+      playButton.textContent = 'Play';
+    }
+  }
+
+  playButton.addEventListener('click', () => {
+    if (playTimer) { stopPlaying(); return; }       // second click = pause
+    state.allYears = false;
+    averageButton.setAttribute('aria-pressed', 'false');
+    if (state.year >= 2024) state.year = FIRST_YEAR - 1;  // restart from 2000
+    playButton.textContent = 'Pause';
+    playTimer = setInterval(() => {
+      state.year += 1;
+      slider.value = state.year;
+      render();
+      if (state.year >= 2024) stopPlaying();
+    }, 650);
+  });
+
+
+
+  function showTip(event, html) {
+    tip.innerHTML = html;
+    tip.hidden = false;
+    const box = tip.getBoundingClientRect();
+    let x = event.clientX + 14, y = event.clientY + 14;
+    if (x + box.width > innerWidth - 8) x = event.clientX - box.width - 14;   // flip left near the edge
+    if (y + box.height > innerHeight - 8) y = event.clientY - box.height - 14; // flip up near the bottom
+    tip.style.left = x + 'px';
+    tip.style.top = y + 'px';
+  }
+
+  function hideTip() { tip.hidden = true; }
+
+  function singleTipHTML(row) {
+    const value = formatValue(state.exposure, countyValue(state.exposure, row));
+    const when = state.allYears ? 'per-year avg' : state.year;
+    return `<span class="v">${value}</span> <span class="m">${when}</span>`;
+  }
+
+  // Compound tooltip: each selected hazard's days, then the overlap result.
+  function compoundTipHTML(row) {
+    const y = yearIndex();
+    const lines = selectedKeys().map(k => {
+      const bit = hazardBit(k);
+      let days;
+      if (!state.allYears) {
+        days = hasData(row, y, bit) ? formatDays(daysWithAll(row, y, bit)) : 'no data';
+      } else {
+        const per = YEARS.map((_, yy) => hasData(row, yy, bit) ? daysWithAll(row, yy, bit) : null).filter(v => v != null);
+        days = per.length ? formatDays(d3.mean(per)) + '/yr' : 'no data';
+      }
+      return `<div class="h"><span class="m">${hazardLabel(k)}</span><span class="v">${days}</span></div>`;
+    });
+
+    const value = compoundValue(row);
+    let result;
+    if (value == null) result = 'No data for this selection';
+    else if (state.overlap === 'sameDay') {
+      result = `Same-day overlap: <b>${formatDays(value)}${state.allYears ? '/yr' : ''}</b>`;
+    } else if (!state.allYears) {
+      result = value ? '<b>All selected hazards occurred</b>' : 'Not all selected hazards occurred';
+    } else {
+      const years = overlapTable()[row].filter(v => v != null).length;
+      result = `All occurred in <b>${value} of ${years} years</b>`;
+    }
+    const when = state.allYears ? '2000–2024' : state.year;
+    return `<span class="m">${when}</span>${lines.join('')}<div style="margin:4px 0">${result}</div>`;
+  }
+
+
+  // Keep the lower 48 only (drop Alaska, Hawaii and territories by state FIPS).
+  const NOT_CONUS = ['02', '15', '72', '60', '66', '69', '78'];
+  const isConus = geometry => !NOT_CONUS.includes(geometry.id.slice(0, 2));
+
+  // TopoJSON -> GeoJSON features (one per county).
+  const counties = topojson.feature(TOPO, {
+    type: 'GeometryCollection',
+    geometries: TOPO.objects.counties.geometries.filter(isConus)
+  }).features;
+
+  // State borders: a single line through every edge shared by two states.
+  const stateBorders = topojson.mesh(TOPO, {
+    type: 'GeometryCollection',
+    geometries: TOPO.objects.states.geometries.filter(isConus)
+  }, (a, b) => a !== b);
+
+  // The shapes are already projected to screen coordinates, so geoPath()
+  // needs no projection. It turns a shape into an SVG path string ("M10,20L...").
+  const path = d3.geoPath();
+
+  // Size the SVG to fit the lower 48 exactly.
+  const [[x0, y0], [x1, y1]] = path.bounds({ type: 'FeatureCollection', features: counties });
+  const pad = 4;
+  const mapSvg = d3.select('#map').append('svg')
+    .attr('viewBox', [x0 - pad, y0 - pad, (x1 - x0) + pad * 2, (y1 - y0) + pad * 2])
+    .attr('role', 'img');
+
+  // One <path> per county.
+  const countyPaths = mapSvg.append('g')
+    .selectAll('path')
+    .data(counties)
+    .join('path')
+      .attr('class', 'c')
+      .attr('d', path)
+      .on('mousemove', (event, county) => {
+        const row = rowOf.get(county.id);
+        if (row == null) return;
+        const pop = D.pop[row] != null ? formatThousands(D.pop[row]) : '—';
+        const body = state.mode === 'compound' ? compoundTipHTML(row) : singleTipHTML(row) + '<br>';
+        showTip(event,
+          `<b>${D.name[row] ?? county.id}</b><br>${body}` +
+          `<span class="m">Pop ${pop} · AC ${D.ac[row] ?? '—'}%</span>`);
+      })
+      .on('mouseleave', hideTip)
+      .on('click', (event, county) => {
+        const row = rowOf.get(county.id);
+        if (row == null) return;
+        state.county = row;
+        renderCountyPanel();
+        drawSelectedOutline();
+      });
+
+  mapSvg.append('path').attr('class', 'states').attr('d', path(stateBorders));
+
+  // Thick outline around the selected county (drawn on top).
+  const selectedLayer = mapSvg.append('g');
+  function drawSelectedOutline() {
+    const feature = counties.find(c => c.id === D.fips[state.county]);
+    selectedLayer.selectAll('path')
+      .data(feature ? [feature] : [])
+      .join('path')
+        .attr('class', 'sel')
+        .attr('d', path);
+  }
+
+
+  function makeColorScale(sortedValues, ramp, decimals) {
+    const cuts = [1, 2, 3, 4, 5, 6].map(i => d3.quantileSorted(sortedValues, i / 7));
+
+    const thresholds = [...new Set(cuts.map(c => +c.toFixed(decimals)))]
+      .filter(c => c > sortedValues[0]);
+
+    const groups = thresholds.length + 1;
+    // Start at 0.35 so the lightest group stays clearly different from the grey used for 0.
+    const colors = d3.range(groups).map(i => ramp(groups === 1 ? 0.75 : 0.35 + 0.6 * i / (groups - 1)));
+
+    // scaleThreshold: value below thresholds[0] -> colors[0], and so on.
+    return d3.scaleThreshold().domain(thresholds).range(colors);
+  }
+
+  // What the map shows right now: one value per county, plus how to color it.
+  function mapLayer() {
+    if (state.mode === 'compound') {
+      const binary = state.overlap === 'sameYear' && !state.allYears;
+      return {
+        values: D.fips.map((_, row) => compoundValue(row)),
+        ramp: COMPOUND_RAMP,
+        zeroIsNone: true,
+        binary,
+        zeroLabel: binary ? 'Not all occurred' : (state.overlap === 'sameYear' ? '0 years' : '0 days'),
+        decimals: state.overlap === 'sameDay' && state.allYears ? 1 : 0,
+        caution: state.hazards.has('smoke')
+      };
+    }
+    const key = state.exposure, info = varInfo(key);
+    const values = D.fips.map((_, row) => countyValue(key, row));
+    const max = d3.max(values) ?? 0;
+    return {
+      values,
+      ramp: RAMPS[key],
+      zeroIsNone: info.kind === 'days',
+      binary: false,
+      zeroLabel: '0 days',
+      decimals: key === 'smoke' ? 2 : (info.kind === 'days' && state.allYears && max < 20 ? 1 : 0),
+      caution: key === 'smoke'
+    };
+  }
+
+  function renderMap() {
+    const layer = mapLayer();
+    const { values } = layer;
+    const noDataColor = cssColor('--na'), zeroColor = cssColor('--zero');
+
+    const isZero = v => layer.zeroIsNone && v === 0;
+    const colored = values.filter(v => v != null && !isZero(v)).sort(d3.ascending);
+
+    document.getElementById('caution').hidden = !layer.caution;
+    document.getElementById('caution').textContent = layer.caution ? SMOKE_CAUTION : '';
+
+    const color = colored.length ? makeColorScale(colored, layer.ramp, layer.decimals) : null;
+    countyPaths.attr('fill', county => {
+      const row = rowOf.get(county.id);
+      const v = row == null ? null : values[row];
+      if (v == null) return noDataColor;
+      if (isZero(v)) return zeroColor;
+      return color ? color(v) : zeroColor;
+    });
+
+    // Legend: an optional zero swatch, then one swatch + label per color group.
+    const items = [];
+    if (layer.zeroIsNone && values.some(v => v === 0)) items.push({ zero: true, label: layer.zeroLabel });
+    if (color && layer.binary) {
+      items.push({ color: color.range()[0], label: 'All occurred' });
+    } else if (color) {
+      const cuts = color.domain(), min = colored[0], max = colored[colored.length - 1];
+      const fmt = d3.format(`,.${layer.decimals}f`);
+      const integers = colored.every(Number.isInteger) && cuts.every(Number.isInteger);
+      const range = (lo, hi) => lo >= hi ? fmt(lo) : `${fmt(lo)}–${fmt(hi)}`;
+      color.range().forEach((c, i) => {
+        let label;
+        if (cuts.length === 0) label = range(min, max);
+        else if (integers) {
+          const lo = i === 0 ? min : cuts[i - 1];
+          const hi = i === cuts.length ? max : cuts[i] - 1;
+          label = i === cuts.length && hi > lo ? '≥ ' + fmt(lo) : range(lo, hi);
+        }
+        else if (i === 0) label = '< ' + fmt(cuts[0]);
+        else if (i === cuts.length) label = '≥ ' + fmt(cuts[i - 1]);
+        else label = fmt(cuts[i - 1]) + '–' + fmt(cuts[i]);
+        items.push({ color: c, label });
+      });
+    }
+    if (!items.length) items.push({ text: 'No data for this selection in ' + state.year });
+    d3.select('#ramp').selectAll('div')
+      .data(items)
+      .join('div')
+        .html(item => item.text ? `<span class="m">${item.text}</span>`
+          : item.zero ? `<i class="z"></i>${item.label}`
+          : `<i style="background:${item.color}"></i>${item.label}`);
+  }
+
+  function makeChartFrame(selector, width, height, margin) {
+    const container = d3.select(selector);
+    container.selectAll('svg').remove();
+    return container.append('svg')
+        .attr('viewBox', [0, 0, width, height])
+        .attr('width', '100%')
+        .style('display', 'block')
+      .append('g')
+        .attr('transform', `translate(${margin.left},${margin.top})`);
+  }
+
+  // Line chart over the 25 years. `series` is a list of
+  // {name, values (25 numbers), color, dashed?, endDot?}.
+  function lineChart(selector, series, { width = 520, height = 230, format }) {
+    const margin = { left: 46, right: 14, top: 10, bottom: 26 };
+    const innerW = width - margin.left - margin.right;
+    const innerH = height - margin.top - margin.bottom;
+    const g = makeChartFrame(selector, width, height, margin);
+
+    // Scales turn data values into pixel positions.
+    const allValues = series.flatMap(s => s.values).filter(v => v != null);
+    const x = d3.scaleLinear().domain([2000, 2024]).range([0, innerW]);
+    const highest = d3.max(allValues);
+    const y = d3.scaleLinear()
+      .domain([Math.min(0, d3.min(allValues) ?? 0), highest > 0 ? highest : 1])
+      .nice()
+      .range([innerH, 0]);                      
+
+    // Grid lines and axes.
+    g.append('g').attr('class', 'grid')
+      .selectAll('line').data(y.ticks(4)).join('line')
+        .attr('x1', 0).attr('x2', innerW).attr('y1', y).attr('y2', y);
+    g.append('g').attr('class', 'axis')
+      .attr('transform', `translate(0,${innerH})`)
+      .call(d3.axisBottom(x).tickValues([2000, 2006, 2012, 2018, 2024]).tickFormat(d3.format('d')).tickSizeOuter(0));
+    g.append('g')
+      .call(d3.axisLeft(y).ticks(4).tickSize(0).tickFormat(d3.format(y.domain()[1] >= 1000 ? '~s' : '~g')))   // '~s' would print 0.12 as "120m"
+      .call(axis => axis.select('.domain').remove())
+      .selectAll('text').attr('x', -6);
+
+    const line = d3.line()
+      .defined(v => v != null)
+      .x((v, i) => x(YEARS[i]))
+      .y(v => y(v));
+
+    for (const s of series) {
+      g.append('path')
+        .attr('d', line(s.values))
+        .attr('fill', 'none')
+        .attr('stroke', s.color)
+        .attr('stroke-width', 2)
+        .attr('stroke-dasharray', s.dashed ? '5,4' : null)
+        .attr('stroke-linejoin', 'round');
+
+      if (s.endDot) {                 
+        const last = s.values.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop();
+        if (last != null) {
+          g.append('circle')
+            .attr('cx', x(YEARS[last])).attr('cy', y(s.values[last])).attr('r', 4)
+            .attr('fill', s.color).attr('stroke', cssColor('--surface')).attr('stroke-width', 2);
+        }
+      }
+    }
+
+    const crosshair = g.append('line')
+      .attr('y1', 0).attr('y2', innerH)
+      .attr('stroke', cssColor('--ink-3')).attr('stroke-dasharray', '2,3')
+      .style('opacity', 0);
+    const hoverDots = g.append('g');
+
+    g.append('rect')                             
+      .attr('width', innerW).attr('height', innerH).attr('fill', 'transparent')
+      .on('mousemove', event => {
+        const [mouseX] = d3.pointer(event);
+        const year = Math.round(x.invert(mouseX));   
+        const i = year - FIRST_YEAR;
+        if (i < 0 || i >= YEARS.length) return;
+        crosshair.attr('x1', x(year)).attr('x2', x(year)).style('opacity', 1);
+        hoverDots.selectAll('circle')
+          .data(series.filter(s => s.values[i] != null))
+          .join('circle')
+            .attr('cx', x(year)).attr('cy', s => y(s.values[i])).attr('r', 4)
+            .attr('fill', s => s.color).attr('stroke', cssColor('--surface')).attr('stroke-width', 2);
+        showTip(event, `<b>${year}</b>` + series.map(s =>
+          `<br><span class="m">${s.name}</span> <span class="v">${format(s.values[i])}</span>`).join(''));
+      })
+      .on('mouseleave', () => {
+        crosshair.style('opacity', 0);
+        hoverDots.selectAll('*').remove();
+        hideTip();
+      });
+  }
+
+  function barChart(selector, values, { width = 520, height = 230, format, color }) {
+    const margin = { left: 46, right: 10, top: 10, bottom: 26 };
+    const innerW = width - margin.left - margin.right;
+    const innerH = height - margin.top - margin.bottom;
+    const g = makeChartFrame(selector, width, height, margin);
+    const safe = values.map(v => v ?? 0);
+
+    const x = d3.scaleBand().domain(MONTHS).range([0, innerW]).paddingInner(0.22).paddingOuter(0.1);
+    const y = d3.scaleLinear()
+      .domain([Math.min(0, d3.min(safe)), d3.max(safe) || 1])
+      .nice()
+      .range([innerH, 0]);
+
+    g.append('g').attr('class', 'grid')
+      .selectAll('line').data(y.ticks(4)).join('line')
+        .attr('x1', 0).attr('x2', innerW).attr('y1', y).attr('y2', y);
+    g.append('g').attr('class', 'axis')
+      .attr('transform', `translate(0,${y(0)})`)
+      .call(d3.axisBottom(x).tickSizeOuter(0).tickSize(0))
+      .selectAll('text').attr('dy', '1.1em');
+    g.append('g')
+      .call(d3.axisLeft(y).ticks(4).tickSize(0).tickFormat(d3.format('~g')))
+      .call(axis => axis.select('.domain').remove())
+      .selectAll('text').attr('x', -6);
+
+    const radius = 3;
+    function barPath(value, i) {
+      const left = x(MONTHS[i]), w = x.bandwidth();
+      const base = y(0), end = y(value);
+      const top = Math.min(base, end), h = Math.abs(end - base), r = Math.min(radius, h);
+      return value >= 0
+        ? `M${left},${base}V${top + r}Q${left},${top} ${left + r},${top}H${left + w - r}Q${left + w},${top} ${left + w},${top + r}V${base}Z`
+        : `M${left},${base}V${top + h - r}Q${left},${top + h} ${left + r},${top + h}H${left + w - r}Q${left + w},${top + h} ${left + w},${top + h - r}V${base}Z`;
+    }
+    g.append('g').selectAll('path').data(safe).join('path')
+      .attr('fill', color)
+      .attr('d', barPath);
+
+    // Invisible full-height hover targets, wider than the bars.
+    g.append('g').selectAll('rect').data(values).join('rect')
+      .attr('x', (v, i) => x(MONTHS[i]) - x.step() * x.paddingInner() / 2)
+      .attr('width', x.step()).attr('y', 0).attr('height', innerH)
+      .attr('fill', 'transparent')
+      .on('mousemove', (event, v) => {
+        const i = values.indexOf(v);
+        showTip(event, `<b>${MONTHS[i]}</b><br><span class="v">${format(v)}</span>`);
+      })
+      .on('mouseleave', hideTip);
+  }
+
+  function setText(id, text) { document.getElementById(id).textContent = text; }
+  function setHTML(id, html) { document.getElementById(id).innerHTML = html; }
+
+  function renderCountyFacts(row) {
+    setText('cname', D.name[row] ?? ('County ' + D.fips[row]));
+    setText('cfips', 'FIPS ' + D.fips[row]);
+    setHTML('fpop', D.pop[row] != null ? d3.format('.3~s')(D.pop[row]).replace('G', 'B') : '—');
+    setHTML('fac',  D.ac[row]  != null ? D.ac[row]  + '<small>%</small>' : '—');
+    setHTML('fpov', D.pov[row] != null ? D.pov[row] + '<small>%</small>' : '—');
+  }
+
+  function renderCountyPanel() {
+    const row = state.county;
+    renderCountyFacts(row);
+    const note = document.getElementById('cnote');
+
+    if (state.mode === 'compound') {
+      const { sameDay, sameYear } = compoundTables();
+      setText('trendTitle', `Same-day overlap days per year`);
+      lineChart('#trend', [
+        { name: 'This county', values: sameDay[row], color: cssColor('--accent'), endDot: true },
+        { name: 'CONUS avg', values: averageByYear(sameDay), color: cssColor('--ink-3'), dashed: true }
+      ], { width: 420, height: 210, format: formatDays });
+
+      const years = sameYear[row].filter(v => v != null);
+      const both = d3.sum(years);
+      const total = d3.sum(sameDay[row].filter(v => v != null));
+      note.hidden = false;
+      note.innerHTML = years.length
+        ? `${selectionName()}: all occurred in <b>${both} of ${years.length} years</b>, with <b>${formatDays(total)}</b> of same-day overlap in total.`
+        : `No data for ${selectionName()} in this county.`;
+      return;
+    }
+
+    const key = state.exposure, info = varInfo(key);
+    note.hidden = true;
+    setText('trendTitle', info.label + (info.kind === 'days' ? ' per year' : ', annual mean'));
+    lineChart('#trend', [
+      { name: 'This county', values: D.county[key][row], color: cssColor('--accent'), endDot: true },
+      { name: 'CONUS avg', values: averageByYear(D.county[key]), color: cssColor('--ink-3'), dashed: true }
+    ], { width: 420, height: 210, format: x => formatValue(key, x) });
+  }
+
+  function renderNationalCharts() {
+    const color = cssColor('--accent');
+
+    if (state.mode === 'compound') {
+      const table = overlapTable();
+      const counts = YEARS.map((_, y) => table.filter(r => r[y] > 0).length);
+      const fmtCounties = x => x == null ? '—' : formatThousands(x) + ' counties';
+      const rule = state.overlap === 'sameDay' ? 'with at least one same-day overlap' : 'where all selected hazards occurred';
+      setText('natTitle', `${selectionName()}: counties affected, by year`);
+      setText('natSub', `Counties ${rule}, out of ${formatThousands(D.fips.length)}`);
+      lineChart('#nat', [{ name: 'Counties', values: counts, color, endDot: true }], { format: fmtCounties });
+
+      setText('monTitle', `${selectionName()}: seasonality`);
+      setText('monSub', 'Percent of county-days with all selected hazards on the same day, 2000–2024');
+      barChart('#mon', compoundMonthly(selectedBits()), { format: x => x == null ? '—' : x.toFixed(3) + '%', color });
+      return;
+    }
+
+    const key = state.exposure, info = varInfo(key);
+    const isPercent = info.kind === 'days';
+    const format = x => {
+      if (x == null) return '—';
+      return isPercent ? x.toFixed(2) + '%' : x.toFixed(key === 'smoke' ? 2 : 1) + ' ' + info.unit;
+    };
+
+    setText('natTitle', isPercent ? `${info.label}: share of all county-days, by year` : `${info.label}: CONUS mean, by year`);
+    setText('natSub', isPercent ? 'Percent of the ~1.1 million county-days in each year' : 'Mean of every county-day in the year');
+    lineChart('#nat', [
+      { name: isPercent ? 'Share of county-days' : 'CONUS mean', values: D.national[key], color, endDot: true }
+    ], { format });
+
+    setText('monTitle', `${info.label}: seasonality`);
+    setText('monSub', isPercent ? 'Percent of county-days in each calendar month, 2000–2024' : 'Mean by calendar month, 2000–2024');
+    barChart('#mon', D.monthly[key], { format, color });
+  }
+
+  function renderTitles() {
+    setText('yrlab', state.allYears ? '2000–24' : state.year);
+
+    if (state.mode === 'compound') {
+      const name = selectionName();
+      if (state.overlap === 'sameDay') {
+        setText('mapTitle', `${name}: same-day overlap, ` + (state.allYears ? 'average days per year' : state.year));
+        setText('mapSub', 'Days when all selected hazards occurred in the county on the same day.');
+      } else {
+        setText('mapTitle', `${name}: same-year overlap, ` + (state.allYears ? 'number of years, 2000–2024' : state.year));
+        setText('mapSub', state.allYears
+          ? 'How many years every selected hazard occurred at least once in the county.'
+          : 'Counties where every selected hazard occurred at least once during the year.');
+      }
+      return;
+    }
+
+    const info = varInfo(state.exposure);
+    setText('mapTitle', info.label + (state.allYears
+      ? (info.kind === 'days' ? ', average per year' : ', 25-year mean')
+      : ', ' + state.year));
+    setText('mapSub', NOTES[state.exposure]);
+  }
+
+  function render() {
+    renderTitles();
+    renderMap();
+    renderCountyPanel();
+    renderNationalCharts();
+    reportHeight();
+  }
+
+  const content = document.querySelector('.wrap');
+  function reportHeight() {
+    if (window.parent === window) return;
+    const height = Math.ceil(content.getBoundingClientRect().height);
+    window.parent.postMessage({ type: 'cce-explorer-height', height }, '*');
+  }
+  if (window.parent !== window && 'ResizeObserver' in window) {
+    new ResizeObserver(reportHeight).observe(content);
+  }
+
+  render();
+  drawSelectedOutline();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+  new MutationObserver(render).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 }
