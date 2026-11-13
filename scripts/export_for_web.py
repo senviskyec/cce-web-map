@@ -15,7 +15,8 @@ Run it from a terminal (or VS Code / PyCharm "Run"):
 By default the files go into this repo's data/ folder (next to index.html).
 You can also edit INPUT_PATH below and just run `python scripts/export_for_web.py`.
 
-If attempting to run yourself. Run this command in terminal: pip install pandas numpy pyarrow
+Needs:  pip install pandas numpy pyarrow
+(.rds input uses rds_reader.py, which sits next to this file.)
 """
 
 import argparse
@@ -33,44 +34,52 @@ import pandas as pd
 # ------------------------------------------------------------------------------
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-INPUT_PATH = "/Users/e_senvisky/Desktop/Exposure_Dataset/CCE_merged_county_day.parquet"
+INPUT_PATH = "C:/Users/senviskyec/desktop/updated_CCEs/CCE_merged_county_day_fixed.rds"   # .parquet or .rds
 OUT_DIR = os.path.join(HERE, "..", "data")                      # the site's data/ folder
 
 YEARS = list(range(2000, 2025))          # 2000..2024
 
+# Smoke-day cutoffs for daily smoke-attributable PM2.5 (Caleb Blackburn, Nov 6 2026).
+# The smoke column is estimated after subtracting background PM2.5, so daily
+# values can be negative; counting days above a cutoff avoids averaging those in.
+SMOKE_DAY = 5.0              # µg/m³: a "smoke day"
+EXTREME_SMOKE_DAY = 20.0     # µg/m³: an "extreme smoke day"
+
 # Exposures for the single-exposure view.
-#   kind "days": the column is a 0/1 flag per day -> count days per year
-#   kind "mean": the column is a measurement      -> average it
-# To add one to the site: add a line here, re-run, then add matching entries to
-# BUTTON_LABELS, RAMPS and NOTES at the top of main() in js/app.js.
 VARS = [
-    # key       dataset column                    kind    label                         unit     decimals
-    ("heat",    "historical_heatwave_95th_2day",  "days", "Heatwave days",              "days",  0),
-    ("cold",    "historical_coldwave_5th_2day",   "days", "Cold-wave days",             "days",  0),
-    ("tc",      "within_250km",                   "days", "Tropical cyclone ≤250 km",   "days",  0),
-    ("drought", "severe_drought_binary",          "days", "Severe drought (D2+) days",  "days",  0),
-    ("wbgt",    "wbgt_meanC",                     "mean", "Mean WBGT",                  "°C",    1),
-    ("utci",    "utci_meanC",                     "mean", "Mean UTCI",                  "°C",    1),
-    ("smoke",   "smoke_pm25",                     "mean", "Mean smoke PM2.5",           "µg/m³", 2),
+    # key             dataset column                    kind    label                            unit     decimals  threshold
+    ("heat",          "historical_heatwave_95th_2day",  "days", "Heatwave days",                 "days",  0,  None),
+    ("cold",          "historical_coldwave_5th_2day",   "days", "Cold-wave days",                "days",  0,  None),
+    ("tc",            "within_250km",                   "days", "Tropical cyclone ≤250 km",      "days",  0,  None),
+    ("drought",       "severe_drought_binary",          "days", "Severe drought (D2+) days",     "days",  0,  None),
+    ("wbgt",          "wbgt_meanC",                     "mean", "Mean WBGT",                     "°C",    1,  None),
+    ("utci",          "utci_meanC",                     "mean", "Mean UTCI",                     "°C",    1,  None),
+    ("smoke",         "smoke_pm25",                     "days", "Smoke days (≥5 µg/m³)",         "days",  0,  SMOKE_DAY),
+    ("smoke_extreme", "smoke_pm25",                     "days", "Extreme smoke days (≥20 µg/m³)", "days", 0,  EXTREME_SMOKE_DAY),
+    ("tornado",       "tornadoes_per_km2",              "sum",  "Tornadoes per 1,000 km²",       "per 1,000 km²", 2, None),
 ]
 
-# Hazards for the compound view. Each gets a "bit" (1, 2, 4, 8, 16) so any
-# combination of hazards on a day can be stored as one number (see section 4).
+# Multipliers for "sum" exposures. tornadoes_per_km2 is tiny per county-day
+# (median about 0.0007 on days with a tornado), so it is shown per 1,000 km².
+SCALE = {"tornado": 1000}
+
+# Hazards for the compound view:
 HAZARDS = [
-    # key       dataset column                    label
-    ("heat",    "historical_heatwave_95th_2day",  "Heatwave"),
-    ("cold",    "historical_coldwave_5th_2day",   "Cold wave"),
-    ("tc",      "within_250km",                   "Tropical cyclone"),
-    ("drought", "severe_drought_binary",          "Severe drought"),
-    ("smoke",   "smoke_pm25",                     "Smoke day"),
+    # key             dataset column                    label                 threshold
+    ("heat",          "historical_heatwave_95th_2day",  "Heatwave",           None),
+    ("cold",          "historical_coldwave_5th_2day",   "Cold wave",          None),
+    ("tc",            "within_250km",                   "Tropical cyclone",   None),
+    ("drought",       "severe_drought_binary",          "Severe drought",     None),
+    ("smoke",         "smoke_pm25",                     "Smoke day",          SMOKE_DAY),
+    ("smoke_extreme", "smoke_pm25",                     "Extreme smoke day",  EXTREME_SMOKE_DAY),
+    ("tornado",       "tornado_any",                    "Tornado day",        None),
 ]
-SMOKE_DAY_THRESHOLD = 10.0   # µg/m³ that counts as a "smoke day" — PLACEHOLDER, confirm with Caleb
 
 COUNTY_INFO = ["NAME", "total_population", "ac_pct", "poverty_pct"]
 
 
 # ------------------------------------------------------------------------------
-# 1. LOAD only the columns we need
+# 1. LOAD only the columns needed
 # ------------------------------------------------------------------------------
 
 def load(path):
@@ -127,12 +136,21 @@ def clean_fips(fips):
 
 
 # ------------------------------------------------------------------------------
-# Helping Hands
+# Small helpers
 # ------------------------------------------------------------------------------
 
 def to_float(series):
     """Any numeric column (including pandas' nullable Int types) -> float64, NaN = missing."""
     return pd.to_numeric(series, errors="coerce").astype("float64")
+
+
+def day_flag(series, threshold):
+    """1.0 on days that count, 0.0 on days that don't, NaN where there is no data.
+    threshold None: the column is already a 0/1 flag. Otherwise: value >= threshold."""
+    x = to_float(series)
+    if threshold is None:
+        return x
+    return (x >= threshold).astype("float64").where(x.notna())
 
 
 def clean(values, decimals):
@@ -148,8 +166,6 @@ def clean(values, decimals):
 
 
 def write_js(path, variable, obj, note):
-    # A .js file that sets one global variable. The page loads it with a
-    # <script> tag, which works even when index.html is opened from disk.
     text = json.dumps(obj, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"// Generated by export_for_web.py ({note})\n")
@@ -164,17 +180,18 @@ def write_js(path, variable, obj, note):
 def build_single(df, fips_list):
     county, national, monthly = {}, {}, {}
 
-    for key, col, kind, label, unit, decimals in VARS:
+    for key, col, kind, label, unit, decimals, threshold in VARS:
         print(f"Summarising {key}")
-        x = to_float(df[col])
+        x = day_flag(df[col], threshold) if kind == "days" else to_float(df[col])
         groups = pd.DataFrame({"fips": df["fips"], "year": df["year"], "month": df["month"], "x": x})
 
         # County x year. "count" = days with data, so a county-year with no
         # data at all becomes NaN (null) instead of a misleading 0.
         cy = groups.groupby(["fips", "year"], observed=True)["x"]
-        if kind == "days":
+        mult = SCALE.get(key, 1)
+        if kind in ("days", "sum"):
             stats = cy.agg(["sum", "count"])
-            values = stats["sum"].where(stats["count"] > 0)
+            values = stats["sum"].where(stats["count"] > 0) * mult
         else:
             values = cy.mean()
 
@@ -183,10 +200,19 @@ def build_single(df, fips_list):
         county[key] = [clean(row, decimals) for row in wide.to_numpy()]
 
         # National, by year and by month. For day flags the mean of 0/1 values
-        # x 100 is the percent of county-days with the hazard.
-        scale = 100 if kind == "days" else 1
-        by_year = groups.groupby("year")["x"].mean().reindex(YEARS) * scale
-        by_month = groups.groupby("month")["x"].mean().reindex(range(1, 13)) * scale
+        # x 100 is the percent of county-days with the hazard. For sums it is
+        # the average county's total: all county-days added up, divided by the
+        # number of counties with data (per year), or county-years (per month).
+        if kind == "sum":
+            has = groups.dropna(subset=["x"])
+            per_year = has.groupby("year")["fips"].nunique()
+            per_month = has.drop_duplicates(["fips", "year", "month"]).groupby("month").size()
+            by_year = (has.groupby("year")["x"].sum() / per_year).reindex(YEARS) * mult
+            by_month = (has.groupby("month")["x"].sum() / per_month).reindex(range(1, 13)) * mult
+        else:
+            scale = 100 if kind == "days" else 1
+            by_year = groups.groupby("year")["x"].mean().reindex(YEARS) * scale
+            by_month = groups.groupby("month")["x"].mean().reindex(range(1, 13)) * scale
         national[key] = clean(by_year, 3)
         monthly[key] = clean(by_month, 3)
 
@@ -195,7 +221,8 @@ def build_single(df, fips_list):
 
     return {
         "years": YEARS,
-        "vars": [{"key": k, "col": c, "kind": kd, "label": l, "unit": u} for k, c, kd, l, u, _ in VARS],
+        "vars": [{"key": k, "col": c, "kind": kd, "label": l, "unit": u, "threshold": th}
+                 for k, c, kd, l, u, _, th in VARS],
         "county": county,
         "national": national,
         "monthly": monthly,
@@ -210,7 +237,8 @@ def build_single(df, fips_list):
 # ------------------------------------------------------------------------------
 # 3. COMPOUND DATA  ->  cce_compound.js
 #
-#    Each hazard has a bit: heat 1, cold 2, tc 4, drought 8, smoke 16.
+#    Each hazard has a bit: heat 1, cold 2, tc 4, drought 8, smoke 16,
+#    extreme smoke 32, tornado 64.
 #    For every county-day, add up the bits of the hazards that happened. The
 #    total (the "mask") records the whole combination: 5 = heat (1) + tc (4).
 #    Then count days per county, year and mask. The website answers any
@@ -225,14 +253,11 @@ def build_compound(df, fips_list):
     mask = np.zeros(n, np.int16)       # which hazards happened that day
     avail = np.zeros(n, np.int16)      # which hazards have data that day (not missing)
 
-    for i, (key, col, label) in enumerate(HAZARDS):
-        bit = 1 << i                    # 1, 2, 4, 8, 16
-        x = to_float(df[col]).to_numpy()
+    for i, (key, col, label, threshold) in enumerate(HAZARDS):
+        bit = 1 << i                    # 1, 2, 4, 8, 16, 32, 64
+        x = day_flag(df[col], threshold).to_numpy()
         has_data = ~np.isnan(x)
-        if key == "smoke":
-            happened = has_data & (x >= SMOKE_DAY_THRESHOLD)
-        else:
-            happened = has_data & (x == 1)
+        happened = has_data & (x == 1)
         mask += bit * happened
         avail += bit * has_data
 
@@ -262,8 +287,8 @@ def build_compound(df, fips_list):
            .groupby(["m", "avail", "mask"]).size().reset_index(name="n"))
 
     return {
-        "hazards": [{"key": k, "bit": 1 << i, "label": l} for i, (k, c, l) in enumerate(HAZARDS)],
-        "smokeThreshold": SMOKE_DAY_THRESHOLD,
+        "hazards": [{"key": k, "bit": 1 << i, "label": l, "threshold": th}
+                    for i, (k, c, l, th) in enumerate(HAZARDS)],
         "county": county,
         "avail": avail_bits.tolist(),
         "monthly": mon[["m", "avail", "mask", "n"]].astype(int).values.tolist(),
@@ -293,7 +318,7 @@ def main():
     write_js(os.path.join(args.out, "cce_compound.js"), "CCE_COMPOUND",
              build_compound(df, fips_list), "Phase 1 compound data")
 
-    print(f"Done in {time.time() - start:.0f} s") 
+    print(f"Done in {time.time() - start:.0f} s")
 
 
 if __name__ == "__main__":

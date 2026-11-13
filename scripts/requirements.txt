@@ -6,3 +6,4 @@ matplotlib>=3.7
 geopandas>=0.14
 pyogrio>=0.7
 pyreadr>=0.5
+playwright>=1.40     # only for screenshot_maps.py (then run: python3 -m playwright install chromium)

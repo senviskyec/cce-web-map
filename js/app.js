@@ -1,3 +1,31 @@
+// =============================================================================
+// CCE Exposure Explorer — app.js
+//
+// What this file does, top to bottom:
+//   1. Check the data files loaded, then call main().
+//   2. Set up lookup tables and the page "state" (view, exposure/hazards,
+//      overlap rule, year, county).
+//   3. Build the controls (view toggle, exposure buttons, hazard chips,
+//      overlap toggle, year slider, Play).
+//   4. Draw the county map once.
+//   5. render() recolors the map and redraws the charts from the state.
+//      Every control just changes the state and calls render() again.
+//
+// Two views share the same map and charts:
+//   Single exposure  one hazard at a time (data/cce_data.js)
+//   Compound         where two or more hazards overlap (data/cce_compound.js)
+//
+// Libraries (loaded in index.html before this file):
+//   d3        — scales, colors, axes, drawing SVG from data
+//   topojson  — unpacks the compressed county shapes in counties.js
+// =============================================================================
+
+
+// -----------------------------------------------------------------------------
+// 1. START-UP
+// index.html loads the data files before this one. Each sets a global on
+// `window`. The compound file is optional: without it, compound view is hidden.
+// -----------------------------------------------------------------------------
 
 // Embed mode: add ?embed to the URL to hide the page's own header and footer
 // (used when the page sits inside another site through an iframe).
@@ -22,24 +50,29 @@ function main(D, TOPO, CMP) {
 
 
   // ---------------------------------------------------------------------------
-  // LOOKUP TABLES & STATE
+  // 2. LOOKUP TABLES AND STATE
   // ---------------------------------------------------------------------------
+
   // Button text for each exposure key.
   const BUTTON_LABELS = {
     heat: 'Heatwave', cold: 'Cold wave', tc: 'Tropical cyclone',
-    drought: 'Severe drought', wbgt: 'WBGT', utci: 'UTCI', smoke: 'Smoke PM2.5'
+    drought: 'Severe drought', wbgt: 'WBGT', utci: 'UTCI', smoke: 'Smoke days',
+    smoke_extreme: 'Extreme smoke', tornado: 'Tornadoes'
   };
 
   // Color ramp for each exposure. Each is a function: 0 → lightest, 1 → darkest.
   const RAMPS = {
     heat: d3.interpolateOranges, cold: d3.interpolateBlues, tc: d3.interpolatePurples,
     drought: d3.interpolateYlOrBr, wbgt: d3.interpolateReds, utci: d3.interpolateOrRd,
-    smoke: d3.interpolateGreys
+    smoke: d3.interpolateBuPu, smoke_extreme: d3.interpolatePuRd,  // not grey: grey means 0 days / no data
+    tornado: d3.interpolateGreens
   };
   const COMPOUND_RAMP = d3.interpolateRdPu;
 
   // One-line explanation shown under the map title.
-  // Heat/cold definitions are from Caleb Blackburn (Oct 19, 2026).
+  // Heat/cold definitions are from Caleb Blackburn (Oct 19, 2026); smoke-day
+  // cutoffs from Caleb (Nov 6, 2026). The cutoffs themselves live in
+  // scripts/export_for_web.py and arrive here in D.vars[].threshold.
   const NOTES = {
     heat: 'Days in a heatwave: daily mean temperature above the county’s 95th percentile for that time of year for 2+ consecutive days (1995–2024 baseline, 31-day window).',
     cold: 'Days in a cold wave: daily mean temperature below the county’s 5th percentile for that time of year for 2+ consecutive days (1995–2024 baseline, 31-day window).',
@@ -47,11 +80,10 @@ function main(D, TOPO, CMP) {
     drought: 'Days the county was flagged in severe drought (USDM D2 or worse).',
     wbgt: 'Daily mean wet-bulb globe temperature, averaged over the period.',
     utci: 'Daily mean Universal Thermal Climate Index, averaged over the period.',
-    smoke: 'Daily wildfire-smoke PM2.5 concentration, averaged. Available 2006 onward.'
+    smoke: 'Days with smoke-attributable PM2.5 of at least 5 µg/m³ (wildfire smoke above background). Available 2006 onward.',
+    smoke_extreme: 'Days with smoke-attributable PM2.5 of at least 20 µg/m³. Available 2006 onward.',
+    tornado: 'Tornadoes per 1,000 km² of county area, added up over the year (from tornadoes_per_km2). Small counties and independent cities can show high rates from a single tornado.'
   };
-
-  // Shown under the map when a selection includes data still being checked.
-  const SMOKE_CAUTION = 'About 40% of daily Smoke values are negative. Currently treating smoke patterns as provisional until further review.';
 
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const YEARS = D.years;              // [2000, 2001, ..., 2024]
@@ -90,8 +122,8 @@ function main(D, TOPO, CMP) {
     if (isMissing(x)) return '—';
     const info = varInfo(key);
     if (info.kind === 'days') return formatDays(x);
-    const decimals = key === 'smoke' ? 2 : 1;
-    return x.toFixed(decimals) + ' ' + info.unit;
+    if (info.kind === 'sum') return x.toFixed(2) + ' ' + info.unit;
+    return x.toFixed(1) + ' ' + info.unit;
   }
 
   function formatDays(x) {
@@ -121,12 +153,14 @@ function main(D, TOPO, CMP) {
   // ---------------------------------------------------------------------------
   // COMPOUND DATA
   //
-  // Each hazard has a bit: heat 1, cold 2, tc 4, drought 8, smoke 16.
+  // Each hazard has a bit: heat 1, cold 2, tc 4, drought 8, smoke 16,
+  // extreme smoke 32, tornado 64.
   // For every county and year, CMP.county[row][year] is a flat list of
   // [mask, days, mask, days, ...]: how many days had exactly that combination
-  // of hazards. 
+  // of hazards. Example: [5, 3] means 3 days with heat (1) + tc (4) together.
+  // CMP.avail[row][year] has a bit set for each hazard that has data.
   //
-  // For any selection of hazards:
+  // From those counts we can answer, for any selection of hazards:
   //   same day  → days where ALL selected hazards happened together
   //   same year → whether EVERY selected hazard happened at least once
   // ---------------------------------------------------------------------------
@@ -201,6 +235,10 @@ function main(D, TOPO, CMP) {
   const selectionName = () => selectedKeys().map(hazardLabel).join(' + ');
 
 
+  // ---------------------------------------------------------------------------
+  // 3. CONTROLS
+  // ---------------------------------------------------------------------------
+
   // View toggle: Single exposure / Compound
   const modeGroup = d3.select('#mode');
   if (!CMP) modeGroup.select('[data-mode="compound"]').remove();
@@ -232,7 +270,7 @@ function main(D, TOPO, CMP) {
     chipGroup.selectAll('button')
       .data(CMP.hazards)
       .join('button')
-        .text(h => h.key === 'smoke' ? `${h.label} (≥${CMP.smokeThreshold} µg/m³)` : h.label)
+        .text(h => h.threshold != null ? `${h.label} (≥${h.threshold} µg/m³)` : h.label)
         .attr('aria-pressed', h => state.hazards.has(h.key))
         .on('click', (event, h) => {
           if (state.hazards.has(h.key)) {
@@ -298,6 +336,9 @@ function main(D, TOPO, CMP) {
   });
 
 
+  // ---------------------------------------------------------------------------
+  // TOOLTIP (the small box that follows the mouse)
+  // ---------------------------------------------------------------------------
 
   function showTip(event, html) {
     tip.innerHTML = html;
@@ -348,6 +389,10 @@ function main(D, TOPO, CMP) {
     return `<span class="m">${when}</span>${lines.join('')}<div style="margin:4px 0">${result}</div>`;
   }
 
+
+  // ---------------------------------------------------------------------------
+  // 4. THE MAP (drawn once; render() only changes the fill colors)
+  // ---------------------------------------------------------------------------
 
   // Keep the lower 48 only (drop Alaska, Hawaii and territories by state FIPS).
   const NOT_CONUS = ['02', '15', '72', '60', '66', '69', '78'];
@@ -415,9 +460,20 @@ function main(D, TOPO, CMP) {
   }
 
 
+  // ---------------------------------------------------------------------------
+  // COLOR SCALE
+  // Split the sorted values into up to 7 groups of about equal size
+  // (quantiles) and give each group one step of a color ramp.
+  //
+  // For day counts, 0 means "no exposure". Those counties get a neutral color
+  // and are left out of the quantiles, so sparse hazards (tropical cyclones,
+  // drought) don't collapse every cut point to 0. (Suggested by Caleb, Oct 22.)
+  // ---------------------------------------------------------------------------
+
   function makeColorScale(sortedValues, ramp, decimals) {
     const cuts = [1, 2, 3, 4, 5, 6].map(i => d3.quantileSorted(sortedValues, i / 7));
 
+    // Round them, drop duplicates, and drop any cut at or below the minimum.
     const thresholds = [...new Set(cuts.map(c => +c.toFixed(decimals)))]
       .filter(c => c > sortedValues[0]);
 
@@ -439,8 +495,7 @@ function main(D, TOPO, CMP) {
         zeroIsNone: true,
         binary,
         zeroLabel: binary ? 'Not all occurred' : (state.overlap === 'sameYear' ? '0 years' : '0 days'),
-        decimals: state.overlap === 'sameDay' && state.allYears ? 1 : 0,
-        caution: state.hazards.has('smoke')
+        decimals: state.overlap === 'sameDay' && state.allYears ? 1 : 0
       };
     }
     const key = state.exposure, info = varInfo(key);
@@ -449,11 +504,10 @@ function main(D, TOPO, CMP) {
     return {
       values,
       ramp: RAMPS[key],
-      zeroIsNone: info.kind === 'days',
+      zeroIsNone: info.kind === 'days' || info.kind === 'sum',   // 0 = none, shown grey
       binary: false,
-      zeroLabel: '0 days',
-      decimals: key === 'smoke' ? 2 : (info.kind === 'days' && state.allYears && max < 20 ? 1 : 0),
-      caution: key === 'smoke'
+      zeroLabel: info.kind === 'sum' ? 'None' : '0 days',
+      decimals: info.kind === 'sum' ? 2 : (info.kind === 'days' && state.allYears && max < 20 ? 1 : 0)
     };
   }
 
@@ -465,8 +519,6 @@ function main(D, TOPO, CMP) {
     const isZero = v => layer.zeroIsNone && v === 0;
     const colored = values.filter(v => v != null && !isZero(v)).sort(d3.ascending);
 
-    document.getElementById('caution').hidden = !layer.caution;
-    document.getElementById('caution').textContent = layer.caution ? SMOKE_CAUTION : '';
 
     const color = colored.length ? makeColorScale(colored, layer.ramp, layer.decimals) : null;
     countyPaths.attr('fill', county => {
@@ -485,6 +537,8 @@ function main(D, TOPO, CMP) {
     } else if (color) {
       const cuts = color.domain(), min = colored[0], max = colored[colored.length - 1];
       const fmt = d3.format(`,.${layer.decimals}f`);
+      // Whole-number counts (days in one year, number of years) read better as
+      // "1", "2–3", "≥ 4" than as "< 2.0", so label each group by the integers it holds.
       const integers = colored.every(Number.isInteger) && cuts.every(Number.isInteger);
       const range = (lo, hi) => lo >= hi ? fmt(lo) : `${fmt(lo)}–${fmt(hi)}`;
       color.range().forEach((c, i) => {
@@ -510,6 +564,12 @@ function main(D, TOPO, CMP) {
           : `<i style="background:${item.color}"></i>${item.label}`);
   }
 
+
+  // ---------------------------------------------------------------------------
+  // CHART HELPERS
+  // ---------------------------------------------------------------------------
+
+  // Clear a container and add an SVG with an inner <g> shifted by the margins.
   function makeChartFrame(selector, width, height, margin) {
     const container = d3.select(selector);
     container.selectAll('svg').remove();
@@ -536,7 +596,7 @@ function main(D, TOPO, CMP) {
     const y = d3.scaleLinear()
       .domain([Math.min(0, d3.min(allValues) ?? 0), highest > 0 ? highest : 1])
       .nice()
-      .range([innerH, 0]);                      
+      .range([innerH, 0]);                           // SVG y grows downward, so flip
 
     // Grid lines and axes.
     g.append('g').attr('class', 'grid')
@@ -550,6 +610,7 @@ function main(D, TOPO, CMP) {
       .call(axis => axis.select('.domain').remove())
       .selectAll('text').attr('x', -6);
 
+    // d3.line() turns an array of numbers into an SVG path; nulls make gaps.
     const line = d3.line()
       .defined(v => v != null)
       .x((v, i) => x(YEARS[i]))
@@ -564,7 +625,7 @@ function main(D, TOPO, CMP) {
         .attr('stroke-dasharray', s.dashed ? '5,4' : null)
         .attr('stroke-linejoin', 'round');
 
-      if (s.endDot) {                 
+      if (s.endDot) {                                // dot on the last real value
         const last = s.values.map((v, i) => v != null ? i : -1).filter(i => i >= 0).pop();
         if (last != null) {
           g.append('circle')
@@ -574,17 +635,18 @@ function main(D, TOPO, CMP) {
       }
     }
 
+    // Hover: a dashed vertical line, a dot per series, and a tooltip.
     const crosshair = g.append('line')
       .attr('y1', 0).attr('y2', innerH)
       .attr('stroke', cssColor('--ink-3')).attr('stroke-dasharray', '2,3')
       .style('opacity', 0);
     const hoverDots = g.append('g');
 
-    g.append('rect')                             
+    g.append('rect')                                 // invisible box that catches the mouse
       .attr('width', innerW).attr('height', innerH).attr('fill', 'transparent')
       .on('mousemove', event => {
         const [mouseX] = d3.pointer(event);
-        const year = Math.round(x.invert(mouseX));   
+        const year = Math.round(x.invert(mouseX));   // pixel -> year
         const i = year - FIRST_YEAR;
         if (i < 0 || i >= YEARS.length) return;
         crosshair.attr('x1', x(year)).attr('x2', x(year)).style('opacity', 1);
@@ -603,6 +665,7 @@ function main(D, TOPO, CMP) {
       });
   }
 
+  // Bar chart of 12 monthly values with slightly rounded tops.
   function barChart(selector, values, { width = 520, height = 230, format, color }) {
     const margin = { left: 46, right: 10, top: 10, bottom: 26 };
     const innerW = width - margin.left - margin.right;
@@ -628,6 +691,7 @@ function main(D, TOPO, CMP) {
       .call(axis => axis.select('.domain').remove())
       .selectAll('text').attr('x', -6);
 
+    // Each bar is a path so the end away from zero can be rounded (radius 3).
     const radius = 3;
     function barPath(value, i) {
       const left = x(MONTHS[i]), w = x.bandwidth();
@@ -653,6 +717,11 @@ function main(D, TOPO, CMP) {
       .on('mouseleave', hideTip);
   }
 
+
+  // ---------------------------------------------------------------------------
+  // 5. RENDER — redraw everything from `state`
+  // ---------------------------------------------------------------------------
+
   function setText(id, text) { document.getElementById(id).textContent = text; }
   function setHTML(id, html) { document.getElementById(id).innerHTML = html; }
 
@@ -670,6 +739,7 @@ function main(D, TOPO, CMP) {
     const note = document.getElementById('cnote');
 
     if (state.mode === 'compound') {
+      // Trend: same-day overlap days per year, this county vs the CONUS average.
       const { sameDay, sameYear } = compoundTables();
       setText('trendTitle', `Same-day overlap days per year`);
       lineChart('#trend', [
@@ -689,7 +759,7 @@ function main(D, TOPO, CMP) {
 
     const key = state.exposure, info = varInfo(key);
     note.hidden = true;
-    setText('trendTitle', info.label + (info.kind === 'days' ? ' per year' : ', annual mean'));
+    setText('trendTitle', info.label + (info.kind === 'mean' ? ', annual mean' : ' per year'));
     lineChart('#trend', [
       { name: 'This county', values: D.county[key][row], color: cssColor('--accent'), endDot: true },
       { name: 'CONUS avg', values: averageByYear(D.county[key]), color: cssColor('--ink-3'), dashed: true }
@@ -715,20 +785,33 @@ function main(D, TOPO, CMP) {
     }
 
     const key = state.exposure, info = varInfo(key);
-    const isPercent = info.kind === 'days';
+    const isPercent = info.kind === 'days', isSum = info.kind === 'sum';
     const format = x => {
       if (x == null) return '—';
-      return isPercent ? x.toFixed(2) + '%' : x.toFixed(key === 'smoke' ? 2 : 1) + ' ' + info.unit;
+      if (isPercent) return x.toFixed(2) + '%';
+      return x.toFixed(isSum ? 3 : 1) + ' ' + info.unit;
     };
 
-    setText('natTitle', isPercent ? `${info.label}: share of all county-days, by year` : `${info.label}: CONUS mean, by year`);
-    setText('natSub', isPercent ? 'Percent of the ~1.1 million county-days in each year' : 'Mean of every county-day in the year');
+    // What the national and monthly numbers mean depends on the kind of exposure:
+    //   days: percent of county-days; mean: average of every county-day;
+    //   sum:  the average county's total (per year, or per calendar month)
+    const text = {
+      days: { title: 'share of all county-days, by year', sub: 'Percent of the ~1.1 million county-days in each year',
+              series: 'Share of county-days', mon: 'Percent of county-days in each calendar month, 2000–2024' },
+      mean: { title: 'CONUS mean, by year', sub: 'Mean of every county-day in the year',
+              series: 'CONUS mean', mon: 'Mean by calendar month, 2000–2024' },
+      sum:  { title: 'average county, by year', sub: 'The average county’s total for the year',
+              series: 'Average county', mon: 'The average county’s total for each calendar month, 2000–2024' },
+    }[info.kind];
+
+    setText('natTitle', `${info.label}: ${text.title}`);
+    setText('natSub', text.sub);
     lineChart('#nat', [
-      { name: isPercent ? 'Share of county-days' : 'CONUS mean', values: D.national[key], color, endDot: true }
+      { name: text.series, values: D.national[key], color, endDot: true }
     ], { format });
 
     setText('monTitle', `${info.label}: seasonality`);
-    setText('monSub', isPercent ? 'Percent of county-days in each calendar month, 2000–2024' : 'Mean by calendar month, 2000–2024');
+    setText('monSub', text.mon);
     barChart('#mon', D.monthly[key], { format, color });
   }
 
@@ -751,7 +834,7 @@ function main(D, TOPO, CMP) {
 
     const info = varInfo(state.exposure);
     setText('mapTitle', info.label + (state.allYears
-      ? (info.kind === 'days' ? ', average per year' : ', 25-year mean')
+      ? (info.kind === 'mean' ? ', 25-year mean' : ', average per year')
       : ', ' + state.year));
     setText('mapSub', NOTES[state.exposure]);
   }
@@ -764,6 +847,16 @@ function main(D, TOPO, CMP) {
     reportHeight();
   }
 
+
+  // ---------------------------------------------------------------------------
+  // IFRAME HEIGHT
+  // When this page is inside an iframe (e.g. the ADRN Squarespace page), tell
+  // the parent page how tall we are, so it can size the iframe with no
+  // scrollbar. The parent needs the small listener script from the guide.
+  // ---------------------------------------------------------------------------
+
+  // Measure the content itself: document.scrollHeight can't be used, because it
+  // is never smaller than the iframe, so the frame could grow but never shrink.
   const content = document.querySelector('.wrap');
   function reportHeight() {
     if (window.parent === window) return;
@@ -774,6 +867,9 @@ function main(D, TOPO, CMP) {
     new ResizeObserver(reportHeight).observe(content);
   }
 
+
+  // First draw, then redraw if the viewer switches light/dark theme
+  // (chart colors are read from the CSS variables at draw time).
   render();
   drawSelectedOutline();
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);

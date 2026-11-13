@@ -1,6 +1,7 @@
+/* Layout: a working research tool. Controls row, then map beside a county panel, then national charts, then a short "how it's built" strip. */
 :root{
   --bg:#f6f8f9; --surface:#ffffff; --ink:#14212b; --ink-2:#4a5a66; --ink-3:#7b8a95;
-  --line:#dde4e8; --grid:#eef2f4; --accent:#0d6e86; --accent-soft:#e1f0f4; --na:#c3ccd2; --zero:#eef1f3; --warn:#c98500;
+  --line:#dde4e8; --grid:#eef2f4; --accent:#0d6e86; --accent-soft:#e1f0f4; --na:#c3ccd2; --zero:#eef1f3;
   --county-edge:#ffffff; --state-edge:#ffffff; --code-bg:#eef3f5;
   --f-display:"Source Serif 4", Georgia, "Times New Roman", serif;
   --f-body:"Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -8,15 +9,15 @@
 }
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
   --bg:#0f1519; --surface:#151d22; --ink:#e7eef1; --ink-2:#a9b8c0; --ink-3:#7c8c95;
-  --line:#26333b; --grid:#1d282e; --accent:#4fb6cf; --accent-soft:#163742; --na:#3d4a52; --zero:#1d272c; --warn:#e0a526;
+  --line:#26333b; --grid:#1d282e; --accent:#4fb6cf; --accent-soft:#163742; --na:#3d4a52; --zero:#1d272c;
   --county-edge:#151d22; --state-edge:#151d22; --code-bg:#1b252b; color-scheme:dark}}
 :root[data-theme="dark"]{
   --bg:#0f1519; --surface:#151d22; --ink:#e7eef1; --ink-2:#a9b8c0; --ink-3:#7c8c95;
-  --line:#26333b; --grid:#1d282e; --accent:#4fb6cf; --accent-soft:#163742; --na:#3d4a52; --zero:#1d272c; --warn:#e0a526;
+  --line:#26333b; --grid:#1d282e; --accent:#4fb6cf; --accent-soft:#163742; --na:#3d4a52; --zero:#1d272c;
   --county-edge:#151d22; --state-edge:#151d22; --code-bg:#1b252b; color-scheme:dark}
 
 *{box-sizing:border-box}
-[hidden]{display:none!important}   
+[hidden]{display:none!important}   /* make the hidden attribute always win over display rules */
 body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.5}
 .wrap{max-width:1240px;margin:0 auto;padding-inline:20px;padding-block:28px 48px;display:grid;gap:22px}
 header{display:grid;gap:6px}
@@ -95,6 +96,7 @@ footer{font-size:12px;color:var(--ink-3)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .loading{margin:0;font-size:13px;color:var(--ink-2)}
 
+/* ---- Phase 1: compound mode ---------------------------------------------- */
 .chips button{display:inline-flex;align-items:center;gap:7px}
 .chips button::before{content:"";width:12px;height:12px;border-radius:3px;border:1.5px solid var(--ink-3);flex:none}
 .chips button[aria-pressed="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--ink)}
@@ -102,10 +104,11 @@ footer{font-size:12px;color:var(--ink-3)}
   box-shadow:inset 0 0 0 2px var(--accent-soft)}
 .zero{display:flex;gap:6px;align-items:center;font:400 10.5px/1 var(--f-mono);color:var(--ink-2)}
 .ramp i.z{background:var(--zero);outline:1px solid var(--line);outline-offset:-1px}
-.caution{margin:8px 0 0;font-size:12.5px;color:var(--ink-2);border-left:3px solid var(--warn);padding:2px 0 2px 10px}
 .cnote{margin:6px 0 0;font-size:13px;color:var(--ink-2)}
 .cnote b{color:var(--ink);font-weight:600}
 #tip .h{display:flex;justify-content:space-between;gap:14px}
 
+/* Embed mode (?embed in the URL): drop the page's own header, explainer and footer
+   so it sits cleanly inside another site, such as the ADRN Squarespace page. */
 .embed .wrap{padding-block:8px 16px}
 .embed header,.embed .how,.embed footer{display:none}
