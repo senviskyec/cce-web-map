@@ -14,7 +14,7 @@
   <header>
     <div class="eyebrow">Climate-change exposures · CONUS counties · 2000–2024</div>
     <h1>CCE Exposure Explorer</h1>
-    <p class="lede">Built from the merged county-day dataset (28.4 million county-days). View one exposure at a time, or switch to <b>Compound</b> to see where two or more hazards overlap. Hover a county for detail and click it to see its 25-year trend.</p>
+    <p class="lede">Built from the merged county-day dataset (28.4 million county-days). View one exposure at a time, use <b>Change</b> to compare the last five years with the first five, or switch to <b>Compound</b> to see where two or more hazards overlap. Hover a county for detail and click it to see its 25-year trend.</p>
   </header>
 
   <div class="controls">
@@ -37,6 +37,7 @@
         <input type="range" id="year" min="2000" max="2024" step="1" value="2024" aria-label="Year">
         <span class="yr" id="yrlab">2024</span>
         <button class="btn" id="allyrs" aria-pressed="false">25-yr average</button>
+        <button class="btn" id="change" aria-pressed="false" title="Last five years compared with the first five">Change</button>
         <button class="btn" id="play">Play</button>
       </div>
     </div>
@@ -76,6 +77,28 @@
     <section class="panel"><h2 id="monTitle"></h2><p class="sub" id="monSub"></p><div id="mon"></div></section>
   </div>
 
+  <section class="panel helene" id="helene" aria-labelledby="heleneTitle">
+    <div class="helene-text">
+      <h2 id="heleneTitle">Hurricane Helene: what this data records, and what it misses</h2>
+      <p>Helene made landfall in Florida’s Big Bend as a Category 4 hurricane on September 26, 2024, 
+        then moved quickly north. Its rain brought over 30 inches to parts of the Southern Appalachians 
+        and catastrophic flooding to western North Carolina.</p>
+
+      <p>In this dataset, a tropical-cyclone day means the storm’s track passed within 250 km of the county. Helene crossed the region 
+        in about a day, so <span id="heleneSummary">most western North Carolina counties record a single tropical-cyclone day in 2024</span>. 
+        The rainfall and flooding that caused most of the damage are not part of the data. Measures of extreme rainfall and flooding would be
+         needed to capture storms like this.</p>
+      <button class="btn" id="heleneShow">Show 2024 tropical-cyclone days on the map</button>
+    </div>
+    <div class="helene-table">
+      <table>
+        <thead><tr><th scope="col">County</th><th scope="col">TC days, 2024</th><th scope="col">Average per year, 2000–24</th><th scope="col">Years with a TC day</th></tr></thead>
+        <tbody id="heleneRows"></tbody>
+      </table>
+      <p class="hint">Selected western North Carolina counties in the Helene disaster area. Click a row to load the county above.</p>
+    </div>
+  </section>
+
   <section class="panel how">
     <div>
       <h2>How this page is built</h2>
@@ -94,7 +117,7 @@ county_year = df.groupby(["fips", "year"]).agg(
     wbgt=("wbgt_meanC", "mean"),
 )</pre>
   </section>
-  <footer>Data: merged CCE county-day panel (WBGT/UTCI, tropical-cyclone proximity, smoke PM2.5, historical heat/cold percentiles, USDM drought, ACS 2024, LACE 2023 AC). Boundaries: us-atlas 3.0.1 (Census cartographic). Prototype for internal review.</footer>
+  <footer>Data: merged CCE county-day panel (WBGT/UTCI, tropical-cyclone proximity, smoke PM2.5, historical heat/cold percentiles, USDM drought, ACS 2024, LACE 2023 AC). Helene context: National Hurricane Center. Boundaries: us-atlas 3.0.1 (Census cartographic). Prototype for internal review.</footer>
 </div>
 <div id="tip" hidden></div>
 

@@ -12,8 +12,13 @@
 //      Every control just changes the state and calls render() again.
 //
 // Two views share the same map and charts:
-//   Single exposure  one hazard at a time (data/cce_data.js)
+//   Single exposure  one hazard at a time (data/cce_data.js), shown for one
+//                    year, as a 25-year average, or as the change between the
+//                    first and last five years ("Change")
 //   Compound         where two or more hazards overlap (data/cce_compound.js)
+//
+// Below the charts, a Hurricane Helene panel (section 6) shows what this data
+// records for western North Carolina in 2024.
 //
 // Libraries (loaded in index.html before this file):
 //   d3        — scales, colors, axes, drawing SVG from data
@@ -69,6 +74,29 @@ function main(D, TOPO, CMP) {
   };
   const COMPOUND_RAMP = d3.interpolateRdPu;
 
+  // Change view: a diverging palette per exposure. The "more" end uses the
+  // same hue as the exposure's normal map (heat = orange, cold = blue, ...),
+  // so blue never means "more heat". All six are ColorBrewer palettes rated
+  // safe for colorblind viewers, and both ends get darker away from the
+  // near-white middle, so they still read by lightness alone.
+  //   ramp:   d3 diverging interpolator (0 → one end, 1 → the other)
+  //   moreAt: which end (0 or 1) of the ramp means "more"
+  //   more/less: color names used in the map subtitle
+  //   moreWord/lessWord: words at the two ends of the legend
+  const CHANGE_RAMPS = {
+    heat:          { ramp: d3.interpolatePuOr,   moreAt: 1, more: 'orange', less: 'purple', moreWord: 'more', lessWord: 'fewer', what: 'heatwave days' },
+    cold:          { ramp: d3.interpolateRdBu,   moreAt: 1, more: 'blue',   less: 'red',    moreWord: 'more', lessWord: 'fewer', what: 'cold-wave days' },
+    tc:            { ramp: d3.interpolatePRGn,   moreAt: 0, more: 'purple', less: 'green',  moreWord: 'more', lessWord: 'fewer', what: 'tropical-cyclone days' },
+    drought:       { ramp: d3.interpolateBrBG,   moreAt: 0, more: 'brown',  less: 'teal',   moreWord: 'more', lessWord: 'fewer', what: 'severe-drought days' },
+    wbgt:          { ramp: d3.interpolateRdBu,   moreAt: 0, more: 'red',    less: 'blue',   moreWord: 'warmer', lessWord: 'cooler', what: null },
+    utci:          { ramp: d3.interpolateRdYlBu, moreAt: 0, more: 'red',    less: 'blue',   moreWord: 'warmer', lessWord: 'cooler', what: null },
+    smoke:         { ramp: d3.interpolatePiYG,   moreAt: 0, more: 'pink',   less: 'green',  moreWord: 'more', lessWord: 'fewer', what: 'smoke days' },
+    smoke_extreme: { ramp: d3.interpolatePiYG,   moreAt: 0, more: 'pink',   less: 'green',  moreWord: 'more', lessWord: 'fewer', what: 'extreme smoke days' },
+    tornado:       { ramp: d3.interpolatePRGn,   moreAt: 1, more: 'green',  less: 'purple', moreWord: 'more', lessWord: 'fewer', what: 'tornadoes' }
+  };
+  const DEFAULT_CHANGE = { ramp: d3.interpolateRdBu, moreAt: 0, more: 'red', less: 'blue', moreWord: 'higher', lessWord: 'lower', what: null };
+  const changeSpec = key => CHANGE_RAMPS[key] ?? DEFAULT_CHANGE;
+
   // One-line explanation shown under the map title.
   // Heat/cold definitions are from Caleb Blackburn (Oct 19, 2026); smoke-day
   // cutoffs from Caleb (Nov 6, 2026). The cutoffs themselves live in
@@ -100,6 +128,7 @@ function main(D, TOPO, CMP) {
     overlap: 'sameYear',               // compound view: 'sameYear' or 'sameDay'
     year: 2024,                        // slider position
     allYears: false,                   // true when "25-yr average" is on
+    change: false,                     // true when "Change" is on (single view only)
     county: rowOf.get('48201') ?? 0    // selected county row (Harris County, TX)
   };
 
@@ -135,10 +164,50 @@ function main(D, TOPO, CMP) {
   // The value a county shows on the map for the current state:
   // either one year, or the average over all years that have data.
   function countyValue(key, row) {
+    if (state.change) return changeValue(key, row);
     const values = D.county[key][row];               // 25 numbers (or nulls)
     if (!state.allYears) return values[yearIndex()];
     const present = values.filter(x => x != null);
     return present.length ? d3.mean(present) : null;
+  }
+
+  // ---- Change view --------------------------------------------------------
+  // "Change" = average of the last 5 years minus average of the first 5 years
+  // with data. Most exposures compare 2000–04 with 2020–24; smoke starts in
+  // 2006, so it compares 2006–10 with 2020–24. A county needs at least 3 years
+  // with data in each window, otherwise it shows as No data.
+  const WINDOW = 5;
+  function changeWindows(key) {
+    const first = D.national[key].findIndex(v => v != null);
+    const last = YEARS.length - WINDOW;
+    const label = i => `${YEARS[i]}–${String(YEARS[i + WINDOW - 1]).slice(2)}`;
+    return { early: [first, first + WINDOW], late: [last, YEARS.length],
+             earlyLabel: label(first), lateLabel: label(last) };
+  }
+
+  // Average of one county's values in a window, or null if too few years.
+  function windowMean(values, [from, to]) {
+    const present = values.slice(from, to).filter(x => x != null);
+    return present.length >= 3 ? d3.mean(present) : null;
+  }
+
+  function changeParts(key, row) {
+    const w = changeWindows(key), values = D.county[key][row];
+    const before = windowMean(values, w.early), after = windowMean(values, w.late);
+    return { before, after, diff: before == null || after == null ? null : after - before };
+  }
+  const changeValue = (key, row) => changeParts(key, row).diff;
+
+  // A window average: "10.8 days/yr" for day counts, otherwise as formatValue.
+  const perYear = (key, x) => varInfo(key).kind === 'days' ? x.toFixed(1) + ' days/yr' : formatValue(key, x);
+
+  // "+3.4 days", "−0.66 °C", "+0.05 per 1,000 km²"
+  function formatChange(key, x) {
+    if (isMissing(x)) return '—';
+    const info = varInfo(key);
+    const digits = info.kind === 'sum' ? 2 : info.kind === 'mean' ? 2 : 1;
+    const text = d3.format(`+.${digits}f`)(x).replace('-', '−');
+    return text + ' ' + (info.kind === 'days' ? 'days/yr' : info.unit);
   }
 
   // Average across all counties for each year (dashed line on the county chart).
@@ -242,14 +311,16 @@ function main(D, TOPO, CMP) {
   // View toggle: Single exposure / Compound
   const modeGroup = d3.select('#mode');
   if (!CMP) modeGroup.select('[data-mode="compound"]').remove();
-  modeGroup.selectAll('button').on('click', function () {
-    state.mode = this.dataset.mode;
+  function setMode(mode) {
+    state.mode = mode;
     modeGroup.selectAll('button').attr('aria-pressed', function () { return this.dataset.mode === state.mode; });
     document.getElementById('singleCtl').hidden = state.mode !== 'single';
     document.getElementById('compoundCtl').hidden = state.mode !== 'compound';
     document.getElementById('overlapCtl').hidden = state.mode !== 'compound';
-    render();
-  });
+    changeButton.hidden = state.mode !== 'single';            // Change is single view only
+    if (state.mode !== 'single') setPeriod('year');
+  }
+  modeGroup.selectAll('button').on('click', function () { setMode(this.dataset.mode); render(); });
 
   // Exposure buttons: one <button> per entry in D.vars (a D3 "data join").
   const buttonGroup = d3.select('#vars');
@@ -294,18 +365,31 @@ function main(D, TOPO, CMP) {
 
   const slider = document.getElementById('year');
   const averageButton = document.getElementById('allyrs');
+  const changeButton = document.getElementById('change');
   const playButton = document.getElementById('play');
+
+  // What the map covers: 'year' (the slider), 'all' (25-yr average) or 'change'.
+  function setPeriod(period) {
+    state.allYears = period === 'all';
+    state.change = period === 'change';
+    averageButton.setAttribute('aria-pressed', String(state.allYears));
+    changeButton.setAttribute('aria-pressed', String(state.change));
+  }
 
   slider.addEventListener('input', () => {
     state.year = Number(slider.value);
-    state.allYears = false;
-    averageButton.setAttribute('aria-pressed', 'false');
+    setPeriod('year');
     render();
   });
 
   averageButton.addEventListener('click', () => {
-    state.allYears = !state.allYears;
-    averageButton.setAttribute('aria-pressed', String(state.allYears));
+    setPeriod(state.allYears ? 'year' : 'all');
+    stopPlaying();
+    render();
+  });
+
+  changeButton.addEventListener('click', () => {
+    setPeriod(state.change ? 'year' : 'change');
     stopPlaying();
     render();
   });
@@ -323,8 +407,7 @@ function main(D, TOPO, CMP) {
 
   playButton.addEventListener('click', () => {
     if (playTimer) { stopPlaying(); return; }       // second click = pause
-    state.allYears = false;
-    averageButton.setAttribute('aria-pressed', 'false');
+    setPeriod('year');
     if (state.year >= 2024) state.year = FIRST_YEAR - 1;  // restart from 2000
     playButton.textContent = 'Pause';
     playTimer = setInterval(() => {
@@ -354,6 +437,13 @@ function main(D, TOPO, CMP) {
   function hideTip() { tip.hidden = true; }
 
   function singleTipHTML(row) {
+    if (state.change) {
+      const key = state.exposure, w = changeWindows(key), p = changeParts(key, row);
+      if (p.diff == null) return '<span class="m">No data for this comparison</span>';
+      const fmt = x => perYear(key, x);
+      return `<span class="v">${formatChange(key, p.diff)}</span><br>` +
+        `<span class="m">${w.earlyLabel}: ${fmt(p.before)} → ${w.lateLabel}: ${fmt(p.after)}</span>`;
+    }
     const value = formatValue(state.exposure, countyValue(state.exposure, row));
     const when = state.allYears ? 'per-year avg' : state.year;
     return `<span class="v">${value}</span> <span class="m">${when}</span>`;
@@ -443,6 +533,7 @@ function main(D, TOPO, CMP) {
         if (row == null) return;
         state.county = row;
         renderCountyPanel();
+        renderHelene();
         drawSelectedOutline();
       });
 
@@ -485,6 +576,23 @@ function main(D, TOPO, CMP) {
     return d3.scaleThreshold().domain(thresholds).range(colors);
   }
 
+  // Change view: a diverging scale centred on 0, colored with the exposure's
+  // palette from CHANGE_RAMPS (near-white = little change). The step is a "nice" number
+  // (1, 2, 5, 10 ...) so that 3 steps cover about 80% of counties; the rest
+  // fall in the darkest end colors.
+  function makeDivergingScale(values, spec) {
+    const sizes = values.map(Math.abs).sort(d3.ascending);
+    const reach = d3.quantileSorted(sizes, 0.8) || d3.max(sizes) || 1;
+    const step = d3.tickStep(0, reach, 3);
+    const cuts = [-3, -2, -1, 1, 2, 3].map(k => +(k * step).toPrecision(6));
+    // i = 0 is the biggest decrease, i = 6 the biggest increase.
+    const colors = d3.range(7).map(i => {
+      const towardMore = 0.08 + 0.84 * i / 6;         // 0.08 … 0.92: skip the very darkest ends
+      return spec.ramp(spec.moreAt === 1 ? towardMore : 1 - towardMore);
+    });
+    return { scale: d3.scaleThreshold().domain(cuts).range(colors), step };
+  }
+
   // What the map shows right now: one value per county, plus how to color it.
   function mapLayer() {
     if (state.mode === 'compound') {
@@ -500,6 +608,7 @@ function main(D, TOPO, CMP) {
     }
     const key = state.exposure, info = varInfo(key);
     const values = D.fips.map((_, row) => countyValue(key, row));
+    if (state.change) return { values, diverging: true };
     const max = d3.max(values) ?? 0;
     return {
       values,
@@ -515,6 +624,35 @@ function main(D, TOPO, CMP) {
     const layer = mapLayer();
     const { values } = layer;
     const noDataColor = cssColor('--na'), zeroColor = cssColor('--zero');
+
+    if (layer.diverging) {
+      const present = values.filter(v => v != null);
+      const spec = changeSpec(state.exposure);
+      const { scale, step } = makeDivergingScale(present.length ? present : [1], spec);
+      countyPaths.attr('fill', county => {
+        const row = rowOf.get(county.id);
+        const v = row == null ? null : values[row];
+        return v == null ? noDataColor : scale(v);
+      });
+      const fmt = d3.format(`.${d3.precisionFixed(step)}f`);
+      const signed = x => (x > 0 ? '+' : x < 0 ? '−' : '') + fmt(Math.abs(x));
+      const cuts = scale.domain();
+      const items = scale.range().map((c, i) => ({ color: c, label:
+        i === 0 ? '< ' + signed(cuts[0])
+        : i === cuts.length ? '≥ ' + signed(cuts[i - 1])
+        : i === 3 ? '±' + fmt(step)
+        : signed(cuts[i - 1]) + ' to ' + signed(cuts[i]) }));
+      // Words at each end ("fewer" … "more") so the direction doesn't depend on color.
+      items.unshift({ word: spec.lessWord });
+      items.push({ word: spec.moreWord });
+      d3.select('#ramp').selectAll('div')
+        .data(items)
+        .join('div')
+          .html(item => item.word
+            ? `<i class="end"></i><span class="w">${item.word}</span>`
+            : `<i style="background:${item.color}"></i>${item.label}`);
+      return;
+    }
 
     const isZero = v => layer.zeroIsNone && v === 0;
     const colored = values.filter(v => v != null && !isZero(v)).sort(d3.ascending);
@@ -758,7 +896,14 @@ function main(D, TOPO, CMP) {
     }
 
     const key = state.exposure, info = varInfo(key);
-    note.hidden = true;
+    note.hidden = !state.change;
+    if (state.change) {
+      const w = changeWindows(key), p = changeParts(key, row);
+      note.innerHTML = p.diff == null
+        ? 'Not enough years with data to compare.'
+        : `${w.earlyLabel} average: <b>${perYear(key, p.before)}</b> → ${w.lateLabel}: ` +
+          `<b>${perYear(key, p.after)}</b> (change <b>${formatChange(key, p.diff)}</b>)`;
+    }
     setText('trendTitle', info.label + (info.kind === 'mean' ? ', annual mean' : ' per year'));
     lineChart('#trend', [
       { name: 'This county', values: D.county[key][row], color: cssColor('--accent'), endDot: true },
@@ -815,8 +960,16 @@ function main(D, TOPO, CMP) {
     barChart('#mon', D.monthly[key], { format, color });
   }
 
+  // "Orange = more heatwave days, purple = fewer." / "Red = warmer, blue = cooler."
+  function changeColorNote(key) {
+    const s = changeSpec(key), cap = w => w[0].toUpperCase() + w.slice(1);
+    return s.what
+      ? `${cap(s.more)} = more ${s.what}, ${s.less} = fewer.`
+      : `${cap(s.more)} = ${s.moreWord}, ${s.less} = ${s.lessWord}.`;
+  }
+
   function renderTitles() {
-    setText('yrlab', state.allYears ? '2000–24' : state.year);
+    setText('yrlab', state.change ? 'Change' : state.allYears ? '2000–24' : state.year);
 
     if (state.mode === 'compound') {
       const name = selectionName();
@@ -833,6 +986,22 @@ function main(D, TOPO, CMP) {
     }
 
     const info = varInfo(state.exposure);
+    if (state.change) {
+      const w = changeWindows(state.exposure);
+      const diffs = D.fips.map((_, row) => changeValue(state.exposure, row)).filter(v => v != null);
+      const up = diffs.filter(v => v > 0).length, down = diffs.filter(v => v < 0).length;
+      const same = diffs.length - up - down;
+      const pct = n => Math.round(100 * n / diffs.length) + '%';
+      setText('mapTitle', `${info.label}: change, ${w.earlyLabel} → ${w.lateLabel}`);
+      setText('mapSub', (info.kind === 'mean'
+          ? `Average of ${w.lateLabel} minus average of ${w.earlyLabel}. `
+          : `Average per year in ${w.lateLabel} minus ${w.earlyLabel}. `) +
+        `Higher in ${pct(up)} of counties, lower in ${pct(down)}` +
+        (same / diffs.length >= 0.05 ? `, unchanged in ${pct(same)}` : '') +
+        `; median change ${formatChange(state.exposure, d3.median(diffs))}. ` +
+        changeColorNote(state.exposure));
+      return;
+    }
     setText('mapTitle', info.label + (state.allYears
       ? (info.kind === 'mean' ? ', 25-year mean' : ', average per year')
       : ', ' + state.year));
@@ -844,6 +1013,7 @@ function main(D, TOPO, CMP) {
     renderMap();
     renderCountyPanel();
     renderNationalCharts();
+    renderHelene();
     reportHeight();
   }
 
@@ -866,6 +1036,85 @@ function main(D, TOPO, CMP) {
   if (window.parent !== window && 'ResizeObserver' in window) {
     new ResizeObserver(reportHeight).observe(content);
   }
+
+
+  // ---------------------------------------------------------------------------
+  // 6. HURRICANE HELENE CASE STUDY
+  // A table of western North Carolina counties in the Helene disaster area,
+  // filled from the tropical-cyclone data, plus a button that shows 2024 on
+  // the map. The numbers update by themselves when the data files change.
+  // ---------------------------------------------------------------------------
+
+  const HELENE_COUNTIES = [
+    '37021', // Buncombe
+    '37089', // Henderson
+    '37087', // Haywood
+    '37199', // Yancey
+    '37121', // Mitchell
+    '37011', // Avery
+    '37189', // Watauga
+    '37009', // Ashe
+    '37111', // McDowell
+    '37161', // Rutherford
+    '37115', // Madison
+    '37149'  // Polk
+  ];
+  const HELENE_YEAR = 2024;
+
+  function showOnMap(row, { exposure = 'tc', year = HELENE_YEAR } = {}) {
+    stopPlaying();
+    setMode('single');
+    setPeriod('year');
+    state.exposure = exposure;
+    buttonGroup.selectAll('button').attr('aria-pressed', b => b.key === state.exposure);
+    state.year = year;
+    slider.value = year;
+    state.county = row;
+    render();
+    drawSelectedOutline();
+    document.getElementById('mapTitle').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  function renderHelene() {
+    const panel = document.getElementById('helene');
+    const tc = D.county.tc;
+    if (!tc) { panel.hidden = true; return; }
+    const y = HELENE_YEAR - FIRST_YEAR;
+    const rows = HELENE_COUNTIES.map(f => rowOf.get(f)).filter(r => r != null);
+
+    // Summary sentence, e.g. "11 of the 12 counties below record 1 tropical-cyclone
+    // day in 2024, and Ashe records none".
+    const shortName = r => (D.name[r] ?? D.fips[r]).replace(/ County, North Carolina$/, '');
+    const withData = rows.filter(r => tc[r][y] != null);
+    if (withData.length) {
+      const common = d3.greatest(d3.rollups(withData, v => v.length, r => tc[r][y]), d => d[1])[0];
+      const others = withData.filter(r => tc[r][y] !== common);
+      const dayText = n => n === 0 ? 'no tropical-cyclone days' : `${n} tropical-cyclone day${n === 1 ? '' : 's'}`;
+      let text = (others.length ? `${withData.length - others.length} of the ${withData.length}` : `all ${withData.length}`) +
+        ` counties in the table record ${dayText(common)} in ${HELENE_YEAR}`;
+      if (others.length) {
+        text += ', and ' + others.map(r => `${shortName(r)} records ${tc[r][y] === 0 ? 'none' : dayText(tc[r][y])}`).join(', ');
+      }
+      document.getElementById('heleneSummary').textContent = text;
+    }
+
+    d3.select('#heleneRows').selectAll('tr')
+      .data(rows)
+      .join('tr')
+        .attr('tabindex', 0)
+        .attr('aria-selected', r => r === state.county)
+        .html(r => {
+          const series = tc[r].filter(v => v != null);
+          return `<td>${shortName(r)}</td><td>${tc[r][y] ?? '—'}</td>` +
+            `<td>${series.length ? d3.mean(series).toFixed(1) : '—'}</td>` +
+            `<td>${series.filter(v => v > 0).length} of ${series.length}</td>`;
+        })
+        .on('click', (event, r) => showOnMap(r))
+        .on('keydown', (event, r) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); showOnMap(r); } });
+  }
+
+  document.getElementById('heleneShow').addEventListener('click', () =>
+    showOnMap(rowOf.get(HELENE_COUNTIES[0]) ?? state.county));
 
 
   // First draw, then redraw if the viewer switches light/dark theme
